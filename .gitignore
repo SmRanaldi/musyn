@@ -1,6 +1,10 @@
-# Claude Code — session state, settings, and project docs (machine-local)
+# Claude interaction files — session state, settings, project notes (machine-local)
 .claude/
 CLAUDE.md
+**/CLAUDE.md
+CLAUDE.local.md
+TODO.txt
+desktop.ini
 
 # Reference papers — large PDFs, keep local only
 biblio/
