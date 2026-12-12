@@ -6,8 +6,10 @@ call (cache=True). Falls back to the NumPy implementation when Numba is
 unavailable.
 
 Constants match loopFunction.c:
-    P_NORM   = sqrt(2/pi)    = 0.797884560802866
-    F_FACTOR = (pi-1)/(alpha*nu)^2  (from hardcoded F_FACTOR in the C code)
+    p      = E|n|^(1/α) (derivative fits), q = E|n|^ν (envelope, Eq. 3.8),
+    f(α,ν) = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²  (0.5 for α=1, ν=2).
+    The C code divided the envelope by p and used f = (π−1)/(αν)²; both were
+    fixed for coherence with Ranaldi et al. 2018 (see _numpy_loop.py).
 
 References
 ----------
@@ -39,9 +41,16 @@ def _p_norm_nb(alpha: float) -> float:
 
 
 @njit(cache=True)
+def _q_norm_nb(nu: float) -> float:
+    """q = E|n|^ν = 2^(ν/2)·Γ((ν+1)/2)/√π; 1 for ν=2."""
+    return (2.0 ** (nu / 2.0)) * math.gamma((nu + 1.0) / 2.0) / math.sqrt(math.pi)
+
+
+@njit(cache=True)
 def _f_alpha_nu_nb(alpha: float, nu: float) -> float:
-    """F_FACTOR = (pi - 1) / (alpha * nu)^2  (hardcoded in loopFunction.c)."""
-    return (math.pi - 1.0) / ((alpha * nu) ** 2)
+    """f(α,ν) = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²; 0.5 for α=1, ν=2."""
+    kurt = math.sqrt(math.pi) * math.gamma(nu + 0.5) / math.gamma((nu + 1.0) / 2.0) ** 2
+    return (kurt - 1.0) / ((alpha * nu) ** 2)
 
 
 @njit(cache=True)
@@ -55,7 +64,7 @@ def _envelope_k(
     exp: float,
 ) -> float:
     """
-    Envelope at sample k: (mean_{window} |s|^ν / p)^(1/(α·ν)).
+    Envelope at sample k: (mean_{window} |s|^ν / q)^(1/(α·ν)), q = E|n|^ν.
 
     semiLen = ceil(m_k / 2); window = [k-semiLen, k+semiLen] ∩ [0, n-1].
     """
@@ -193,6 +202,7 @@ def _adaptive_loop_core(
     n = len(signal)
     p = _p_norm_nb(alpha)
     f_val = _f_alpha_nu_nb(alpha, nu)
+    q = _q_norm_nb(nu)
     inv_alpha = 1.0 / alpha
     exp_env = 1.0 / (alpha * nu)
     alpha_nu_m1 = alpha * nu - 1.0
@@ -203,7 +213,7 @@ def _adaptive_loop_core(
     d1 = np.empty(n, dtype=np.float64)
     d2 = np.empty(n, dtype=np.float64)
     for k in range(n):
-        w_env[k] = _envelope_k(signal, k, m[k], n, nu, p, exp_env)
+        w_env[k] = _envelope_k(signal, k, m[k], n, nu, q, exp_env)
         d1[k], d2[k] = _derivatives_k(signal, k, m[k], n, inv_alpha, p)
 
     m_new = np.empty(n, dtype=np.float64)
@@ -230,7 +240,7 @@ def _adaptive_loop_core(
             m_new[k] = _filter_length_k(
                 w_env[k], d1[k], d2[k], alpha_nu_m1, f_val, w_min, w_max
             )
-            w_new[k] = _envelope_k(signal, k, m_new[k], n, nu, p, exp_env)
+            w_new[k] = _envelope_k(signal, k, m_new[k], n, nu, q, exp_env)
             d1_new[k], d2_new[k] = _derivatives_k(
                 signal, k, m_new[k], n, inv_alpha, p
             )

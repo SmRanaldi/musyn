@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- AIC likelihood now follows Ranaldi et al. (2021) and the MATLAB reference
+  code (NSyn_Criteria v2.0): σ²_ij = var(M) + σ²_SDN with the
+  signal-dependent-noise term of `noiseHVar.m`. The previous formula,
+  var(M) + std(rec_i), mixed a variance with a standard deviation, so the
+  selected number of synergies depended on the envelope amplitude scale
+  (e.g. examples/04_full_pipeline.py picked k = 1 instead of the true 3).
+- Adaptive envelope: the envelope is normalised by E|n|^ν (= 1 for ν = 2)
+  as in Eq. 3.8 of Ranaldi et al. (2018), not by E|n| (removes a constant
+  ×(π/2)^(1/4) ≈ 1.12 gain), and f(α,ν) uses the Gaussian value
+  (0.5 for α = 1, ν = 2) instead of (π−1)/(αν)² = 0.535 (≈1.4% shorter
+  windows). Both changes apply to the NumPy, Numba and Cython backends.
+
+### Added
+- `select_synergy_number(..., likelihood=...)`: `'reference'` (default,
+  MATLAB code behind the paper), `'paper'` (Eqs. 7-8 as printed: c·S̄ with
+  S̄ smoothed over 1/f_peak), `'legacy'` (pre-fix behaviour, to reproduce
+  old results).
+- `noise.reference_sdn_variance`, `noise.peak_period_samples`,
+  `noise.paper_sdn_variance`.
+- Tests for likelihood scale invariance and envelope constants.
+
 ## [0.1.0] - 2026-09-30
 
 ### Added

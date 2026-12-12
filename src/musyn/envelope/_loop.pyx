@@ -5,9 +5,12 @@ Cython C extension for the adaptive envelope hot loop.
 Direct port of loopFunction.c (SmRanaldi/EMG_envelope mex/ subfolder).
 Compiled at install time via setup.py.
 
-Constants match loopFunction.c exactly:
-    P_NORM   = 0.797884560802866   (= sqrt(2/pi))
-    F_FACTOR = 0.535398163397448   (= (pi-1) / (alpha*nu)^2 for alpha=1,nu=2)
+Constants (Ranaldi et al. 2018):
+    p      = E|n|^(1/α) (sqrt(2/pi) for α=1), derivative fits
+    q      = E|n|^ν (1 for ν=2), envelope normalisation (Eq. 3.8)
+    f(α,ν) = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²  (0.5 for α=1, ν=2)
+loopFunction.c divided the envelope by p and used f = (π−1)/(αν)² = 0.535;
+both were fixed for coherence with the paper (see _numpy_loop.py).
 
 If this extension is not compiled, the package falls back to Numba JIT or
 NumPy — see adaptive.py.
@@ -31,7 +34,6 @@ np.import_array()
 # ---------------------------------------------------------------------------
 
 cdef double P_NORM = 0.797884560802866   # sqrt(2/pi), alpha=1
-cdef double F_FACTOR = 0.535398163397448 # (pi-1)/4, alpha=1,nu=2
 
 cdef double PI = 3.141592653589793238
 
@@ -45,9 +47,15 @@ cdef inline double _p_norm_c(double alpha) noexcept nogil:
     return c_pow(2.0, 1.0 / (2.0 * alpha)) * exp(lgamma((alpha + 1.0) / (2.0 * alpha)) - 0.5 * log(PI))
 
 
+cdef inline double _q_norm_c(double nu) noexcept nogil:
+    """q = E|n|^ν = 2^(ν/2)·Γ((ν+1)/2)/√π; 1 for ν=2."""
+    return c_pow(2.0, nu / 2.0) * exp(lgamma((nu + 1.0) / 2.0) - 0.5 * log(PI))
+
+
 cdef inline double _f_factor_c(double alpha, double nu) noexcept nogil:
-    """F = (π − 1) / (α·ν)²  (matches loopFunction.c F_FACTOR)."""
-    return (PI - 1.0) / ((alpha * nu) * (alpha * nu))
+    """f(α,ν) = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²; 0.5 for α=1, ν=2."""
+    cdef double kurt = exp(0.5 * log(PI) + lgamma(nu + 0.5) - 2.0 * lgamma((nu + 1.0) / 2.0))
+    return (kurt - 1.0) / ((alpha * nu) * (alpha * nu))
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +67,7 @@ cdef double _envelope_k(
     double nu, double p, double exp_env
 ) noexcept nogil:
     """
-    W_k = (mean_{[k-semi, k+semi]} |s|^ν / p)^(1/(α·ν)).
+    W_k = (mean_{[k-semi, k+semi]} |s|^ν / q)^(1/(α·ν)), q = E|n|^ν.
 
     semiLen = ceil(m_k / 2); clamped to [0, n-1].
     """
@@ -224,6 +232,7 @@ def adaptive_loop_c(
     cdef int n = len(signal)
     cdef double p = _p_norm_c(alpha)
     cdef double f_val = _f_factor_c(alpha, nu)
+    cdef double q = _q_norm_c(nu)
     cdef double inv_alpha = 1.0 / alpha
     cdef double exp_env = 1.0 / (alpha * nu)
     cdef double alpha_nu_m1 = alpha * nu - 1.0
@@ -249,7 +258,7 @@ def adaptive_loop_c(
 
     # Initialise state
     for k in range(n):
-        w_env[k] = _envelope_k(signal, k, m[k], n, nu, p, exp_env)
+        w_env[k] = _envelope_k(signal, k, m[k], n, nu, q, exp_env)
         _derivatives_k(signal, k, m[k], n, inv_alpha, p, &d1[k], &d2[k])
 
     for iteration in range(max_iter):
@@ -266,7 +275,7 @@ def adaptive_loop_c(
             m_new[k] = _filter_length_k(
                 w_env[k], d1[k], d2[k], alpha_nu_m1, f_val, w_min, w_max
             )
-            w_new[k] = _envelope_k(signal, k, m_new[k], n, nu, p, exp_env)
+            w_new[k] = _envelope_k(signal, k, m_new[k], n, nu, q, exp_env)
             _derivatives_k(signal, k, m_new[k], n, inv_alpha, p, &d1_new[k], &d2_new[k])
 
             # Entropy proxy: log(M) — converge when rate of change slows

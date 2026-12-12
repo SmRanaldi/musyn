@@ -9,9 +9,13 @@ maintained separately. filterLength uses the envelope w_env (not m) in
 its formula. m is the smoothing window; w_env is the amplitude estimate.
 
 Constants from loopFunction.c:
-    P_NORM   = sqrt(2/pi)   = 0.797884560802866
-    F_FACTOR = (pi-1)/(alpha*nu)^2  (derived from the buggy f.m which
-               cancels gamma(nu+0.5)/gamma(nu+0.5) = 1, giving sqrt(pi)^2-1 = pi-1)
+    p        = E|n|^(1/α)  (sqrt(2/pi) for α=1), normalises the derivative fits
+    q        = E|n|^ν      (1 for ν=2), normalises the envelope (Eq. 3.8)
+    f(α,ν)   = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²   (0.5 for α=1, ν=2)
+
+Differences from loopFunction.c, fixed for coherence with Ranaldi et al. 2018:
+the C code divided the envelope by p instead of q (a constant ×(π/2)^(1/4)
+≈ 1.12 gain for α=1, ν=2) and used f = (π−1)/(αν)² = 0.535 instead of 0.5.
 
 References
 ----------
@@ -35,14 +39,20 @@ def _p_norm(alpha: float) -> float:
     return (2.0 ** (1.0 / (2.0 * alpha))) * math.gamma((alpha + 1.0) / (2.0 * alpha)) / math.sqrt(math.pi)
 
 
-def _f_alpha_nu(alpha: float, nu: float) -> float:
-    """F_FACTOR = (pi - 1) / (alpha * nu)^2.
+def _q_norm(nu: float) -> float:
+    """q = E|n|^ν = 2^(ν/2)·Γ((ν+1)/2)/√π for n ~ N(0,1); 1 for ν=2."""
+    return (2.0 ** (nu / 2.0)) * math.gamma((nu + 1.0) / 2.0) / math.sqrt(math.pi)
 
-    Matches the hardcoded F_FACTOR in loopFunction.c (= 0.5354 for alpha=1,nu=2),
-    which comes from the MATLAB f.m where gamma(nu+0.5) cancels itself,
-    reducing to (sqrt(pi)^2 - 1) = (pi - 1).
+
+def _f_alpha_nu(alpha: float, nu: float) -> float:
     """
-    return (math.pi - 1.0) / ((alpha * nu) ** 2)
+    f(α,ν) = (√π·Γ(ν+½)/Γ((ν+1)/2)² − 1)/(α·ν)²: the relative variance of the
+    ν-order RMS estimate per sample (delta method, Gaussian n; = 0.5 for
+    α=1, ν=2). The MATLAB/C code used (π−1)/(α·ν)² = 0.535, from an f.m whose
+    Gamma terms cancelled; that lengthened every window by ~1.4%.
+    """
+    kurt = math.sqrt(math.pi) * math.gamma(nu + 0.5) / math.gamma((nu + 1.0) / 2.0) ** 2
+    return (kurt - 1.0) / ((alpha * nu) ** 2)
 
 
 # ---------------------------------------------------------------------------
@@ -57,7 +67,7 @@ def _envelope_estimation(
     p: float,
 ) -> np.ndarray:
     """
-    Envelope W_k = (mean_{window} |s|^ν / p)^(1/(α·ν)).
+    Envelope W_k = (mean_{window} |s|^ν / q)^(1/(α·ν)), q = E|n|^ν (Eq. 3.8).
 
     Port of envelopeEstimation() in loopFunction.c / envelopeEstimationMat.m.
     Window half-length: semiLen = ceil(m[k] / 2).
@@ -233,7 +243,8 @@ def adaptive_loop_np(
 
     # Initialise state: window lengths m, envelope w_env, derivatives d1/d2
     m = w_init.copy()
-    w_env = _envelope_estimation(signal, m, alpha, nu, p)
+    q = _q_norm(nu)
+    w_env = _envelope_estimation(signal, m, alpha, nu, q)
     d1, d2 = _derivatives_estimation(signal, m, alpha, nu, p)
 
     # Entropy history for convergence (3 rolling values per sample, like C code)
@@ -269,7 +280,7 @@ def adaptive_loop_np(
             w_env[active], d1[active], d2[active],
             alpha, nu, w_min, w_max, f_val,
         )
-        w_new[active] = _envelope_estimation(signal, m_new, alpha, nu, p)[active]
+        w_new[active] = _envelope_estimation(signal, m_new, alpha, nu, q)[active]
         d1_full, d2_full = _derivatives_estimation(signal, m_new, alpha, nu, p)
         d1_new[active] = d1_full[active]
         d2_new[active] = d2_full[active]

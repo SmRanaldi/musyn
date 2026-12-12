@@ -110,3 +110,75 @@ def total_noise_variance(
     """
     sdn = estimate_sdn_noise(M_matrix, c=c, smoothing_samples=smoothing_samples)
     return sigma2_M + sdn
+
+
+def reference_sdn_variance(W: np.ndarray, C: np.ndarray) -> np.ndarray:
+    """
+    Signal-dependent noise variance as computed by the reference MATLAB
+    implementation used for the published results (``noiseHVar.m``,
+    SmRanaldi/NSyn_Criteria, v2.0 Feb 2021).
+
+    Each synergy is rescaled so that ``||W[:, i]|| = 1`` (activation absorbs
+    the norm). The noise amplitude of synergy i is the standard deviation of
+    its rank-1 contribution ``W[:, i] C[i, :]``; it is projected on the muscles
+    through W and squared:
+
+        σ²_SDN,j = ( Σ_i W_ji · std(W_i C_i) )²      (constant in time)
+
+    Returns
+    -------
+    sigma2_sdn : np.ndarray, shape (n_muscles, 1)
+        Per-muscle SDN variance; broadcasts against (n_muscles, n_samples).
+    """
+    W = np.asarray(W, dtype=float)
+    C = np.asarray(C, dtype=float)
+    norms = np.linalg.norm(W, axis=0)
+    norms = np.where(norms > 0, norms, 1.0)
+    Wn = W / norms
+    Cn = C * norms[:, None]
+    nH = np.array([np.std(np.outer(Wn[:, i], Cn[i])) for i in range(W.shape[1])])
+    return ((Wn @ nH) ** 2)[:, None]
+
+
+def peak_period_samples(
+    M_matrix: np.ndarray,
+    events: np.ndarray | None = None,
+) -> int:
+    """
+    Smoothing time constant 1/f_peak, in samples (Ranaldi et al. 2021, II-B).
+
+    f_peak is the frequency of the largest non-DC periodogram bin of each
+    envelope, computed per event (cycle) and per muscle; the median across
+    all of them is used.
+    """
+    from scipy.signal import periodogram
+
+    M_matrix = np.asarray(M_matrix, dtype=float)
+    n = M_matrix.shape[1]
+    if events is None or len(events) < 2:
+        bounds = [(0, n)]
+    else:
+        ev = np.asarray(events, dtype=int)
+        bounds = [(ev[i], ev[i + 1]) for i in range(len(ev) - 1) if ev[i + 1] - ev[i] >= 8]
+    peaks = []
+    for lo, hi in bounds:
+        for row in M_matrix[:, lo:hi]:
+            f, p = periodogram(row - row.mean())   # f in cycles/sample
+            if len(p) > 1 and np.any(p[1:] > 0):
+                peaks.append(f[1 + int(np.argmax(p[1:]))])
+    if not peaks:
+        return 1
+    return max(1, int(round(1.0 / float(np.median(peaks)))))
+
+
+def paper_sdn_variance(
+    M_matrix: np.ndarray,
+    c: float = 0.175,
+    events: np.ndarray | None = None,
+) -> np.ndarray:
+    """
+    σ²_SDN,i,j = (c · S̄_i,j)² with S̄ smoothed over 1/f_peak samples
+    (Ranaldi et al. 2021, Eq. 7 and Section II-B, as written in the paper).
+    """
+    win = peak_period_samples(M_matrix, events)
+    return estimate_sdn_noise(M_matrix, c=c, smoothing_samples=win)

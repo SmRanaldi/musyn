@@ -26,12 +26,26 @@ Computed by {func}`musyn.selection.aic.compute_aic_for_k` for each `k`, this
 combines three terms:
 
 **1. Likelihood `L(k)`** ({func}`musyn.selection.aic.compute_likelihood`) —
-per-channel squared reconstruction error, normalized by signal variance plus
-per-channel reconstruction noise:
+squared reconstruction error normalized by the noise variance, i.e.
+−2·log L for Gaussian noise (Ranaldi et al. 2021, Eqs. 4 and 8):
 
 $$
-L(k) = \sum_i \frac{\sum_t (\hat{M}_{i,t} - M_{i,t})^2}{\operatorname{var}(M) + \operatorname{std}(\hat{M}_i)}
+L(k) = \sum_{i,t} \frac{(\hat{M}_{i,t} - M_{i,t})^2}{\sigma_M^2 + \sigma^2_{\mathrm{SDN},i,t}},
+\qquad \sigma_M^2 = \operatorname{var}(M)
 $$
+
+The signal-dependent-noise term is chosen with `likelihood=`:
+
+- `'reference'` (default) — as in the MATLAB code that produced the
+  published results (`noiseHVar.m`): with unit-norm synergy vectors,
+  $\sigma^2_{\mathrm{SDN},i} = \big(\sum_s W_{is}\,\operatorname{std}(W_s C_s)\big)^2$.
+- `'paper'` — Eq. 7 as printed: $(c\,\bar S_{i,t})^2$, with $\bar S$ the
+  envelope smoothed over $1/f_{\mathrm{peak}}$ and `sdn_c` = 0.175.
+- `'legacy'` — the musyn ≤ 0.1 formula, var(M) + std($\hat M_i$). It adds a
+  variance to a standard deviation, so the chosen `k` changes with the
+  envelope amplitude scale; use it only to reproduce old results.
+
+`'reference'` and `'paper'` are invariant to rescaling `M`.
 
 **2. Parameter penalty `2 k N_M`** — the number of free parameters in `W`
 grows linearly with `k` and the muscle count `N_M`; this term penalizes
@@ -45,12 +59,6 @@ row is decomposed with a Daubechies-5 discrete wavelet transform, and an
 *effective* number of degrees of freedom is estimated from how much of the
 signal's energy survives at the decorrelation scale. A smoother activation
 signal has fewer effective DoF than a noisy one of the same length.
-
-Signal-dependent noise ({func}`musyn.selection.noise`) also feeds into the
-NMF fit quality assessment: total variance is modeled as
-`σ²_M + σ²_SDN`, where `σ²_M` is a robust (MAD-based) measurement-noise
-estimate and `σ²_SDN = (c · local_mean)²` captures the fact that sEMG noise
-scales with signal amplitude.
 
 ## Why `events` matters
 

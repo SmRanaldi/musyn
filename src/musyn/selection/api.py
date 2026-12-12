@@ -34,6 +34,8 @@ def select_synergy_number(
     n_jobs: int = -1,
     return_full: bool = False,
     seed=None,
+    likelihood: str = "reference",
+    sdn_c: float = 0.175,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -44,8 +46,9 @@ def select_synergy_number(
 
       AIC(k) = L(k) + 2·k·N_M + 2·Σ_i DoF_i(k)
 
-    where L is the per-channel squared reconstruction error normalised by
-    signal variance + per-channel reconstruction noise, and DoF_i is the
+    where L is the squared reconstruction error normalised by the
+    measurement-noise variance var(M) plus the signal-dependent-noise
+    variance (see ``likelihood``), and DoF_i is the
     wavelet-based effective degrees of freedom for the i-th synergy activation.
 
     Parameters
@@ -87,6 +90,13 @@ def select_synergy_number(
         never computed (see below), so ``aic_values`` comes back as None.
     seed : int or None
         Random seed.
+    likelihood : {'reference', 'paper', 'legacy'}
+        Noise model in the AIC likelihood. 'reference' (default) reproduces
+        the MATLAB code behind the 2021 paper; 'paper' uses Eqs. 7-8 as
+        printed (c·S̄ smoothed over 1/f_peak); 'legacy' is the musyn <= 0.1
+        formula, whose result depends on the envelope amplitude scale.
+    sdn_c : float
+        Constant-CV coefficient c for ``likelihood='paper'``. Default 0.175.
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).
@@ -130,6 +140,7 @@ def select_synergy_number(
         wavelet=wavelet, n_runs=n_runs, init=init,
         events=events, n_jobs=n_jobs, rng=seed,
         compute_dof=method in _NEEDS_AIC_CURVE,
+        likelihood=likelihood, sdn_c=sdn_c,
     )
 
     k_opt = select_synergy_count(
