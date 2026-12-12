@@ -79,7 +79,7 @@ see the `try/except` around `_cython_loop` in
 | `alpha` | 1.0 | 1.0 | Signal model shape parameter, fixed in the paper |
 | `nu` | 2 | 2 | Detection order, fixed in the paper |
 | `init_ms` | 100 ms | 500 ms | Initial adaptive window length |
-| `convergence_threshold` | — | 0.95 | Fraction of converged samples to stop early |
+| `convergence_threshold` | — | 1.0 | Fraction of samples that must meet the entropy rule before stopping (paper: all) |
 | `max_iter` | — | 100 | Hard cap on iterations |
 
 `alpha` and `nu` are exposed as parameters but the paper fixes both — change

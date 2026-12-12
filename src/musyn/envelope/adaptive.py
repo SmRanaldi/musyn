@@ -38,7 +38,7 @@ def adaptive_envelope(
     alpha: float = 1.0,
     nu: float = 2.0,
     max_iter: int = 100,
-    convergence_threshold: float = 0.95,
+    convergence_threshold: float = 1.0,
     chi2_alpha: float = 0.05,
     w_min: int = 1,
     w_max: int = 10000,
@@ -63,7 +63,8 @@ def adaptive_envelope(
     max_iter : int
         Maximum number of iterations. Default 100.
     convergence_threshold : float
-        Stop when this fraction of samples has converged. Default 0.95.
+        Stop when this fraction of samples has converged. Default 1.0
+        (all samples, as in the paper); lower it only to trade accuracy for speed.
     chi2_alpha : float
         Significance level for chi-squared convergence test (NumPy backend).
     w_min : int
@@ -86,17 +87,19 @@ def adaptive_envelope(
     w_init_arr = np.asarray(w_init, dtype=np.float64)
 
     if _cython_loop is not None:
-        try:
-            w = w_init_arr.copy()
-            envelope_arr, n_iter, converged, window_lengths = _cython_loop(
-                whitened, w, alpha, nu, max_iter, convergence_threshold, w_min, w_max
-            )
-            return envelope_arr, {
-                "iterations": n_iter, "converged": converged,
-                "backend": "cython", "window_lengths": window_lengths,
-            }
-        except (ValueError, TypeError):
-            pass  # old compiled extension — fall through to Python backend
+        envelope_arr, n_iter, n_conv, window_lengths = _cython_loop(
+            np.ascontiguousarray(whitened), np.ascontiguousarray(w_init_arr),
+            alpha, nu, max_iter, convergence_threshold, w_min, w_max,
+        )
+        n = len(whitened)
+        frac = n_conv / n if n else 1.0
+        return envelope_arr, {
+            "iterations": n_iter,
+            "converged": frac >= convergence_threshold,
+            "converged_fraction": frac,
+            "backend": "cython",
+            "window_lengths": window_lengths,
+        }
 
     return _fallback_loop(
         whitened, w_init_arr.copy(), alpha, nu, max_iter,

@@ -20,6 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (0.5 for α = 1, ν = 2) instead of (π−1)/(αν)² = 0.535 (≈1.4% shorter
   windows). Both changes apply to the NumPy, Numba and Cython backends.
 
+- Adaptive envelope: the Cython, Numba and NumPy backends now run one
+  algorithm and agree to floating-point precision (tested). Changes made to
+  follow Ranaldi et al. (2018):
+  - convergence uses the exact entropy of χ²(M_k), not log(M_k) (Cython,
+    Numba), and a converged sample keeps its iteration-h estimate (NumPy
+    kept h+1);
+  - the loop runs until every sample meets the entropy rule
+    (`convergence_threshold` default 1.0, was 0.95);
+  - derivatives a_k, b_k are the exact least-squares parabola fit of
+    Appendix B, with offsets j measured from sample k (the port was off by
+    one sample, and its b_k denominator had a sign error that more than
+    doubled the curvature estimate);
+  - window length M_k = (4 w_k² f / (B_k + ½(αν−1)A_k²/w_k)²)^(1/5), from
+    setting Eq. 7.16 to zero (the port had a factor 16 and (αν−1) instead
+    of ½(αν−1)); M_k no longer depends on the signal amplitude.
+  On the paper's W2 test waveform at 20 dB SNR the median FVU drops from
+  0.066 to 0.034.
+
 ### Added
 - `select_synergy_number(..., likelihood=...)`: `'reference'` (default,
   MATLAB code behind the paper), `'paper'` (Eqs. 7-8 as printed: c·S̄ with

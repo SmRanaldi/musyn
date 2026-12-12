@@ -49,7 +49,7 @@ def extract_envelope(
     alpha: float = 1.0,
     nu: int = 2,
     max_iter: int = 100,
-    convergence_threshold: float = 0.95,
+    convergence_threshold: float = 1.0,
     chi2_alpha: float = 0.05,
     w_min: int = 1,
     w_max: int = 10000,
@@ -88,7 +88,8 @@ def extract_envelope(
     max_iter : int
         Maximum number of adaptive iterations per channel. Default 100.
     convergence_threshold : float
-        Stop early when this fraction of samples has converged. Default 0.95.
+        Stop when this fraction of samples has converged. Default 1.0 (all
+        samples, as in the paper).
     chi2_alpha : float
         Significance level for chi-squared convergence test (NumPy backend
         only). Default 0.05.
