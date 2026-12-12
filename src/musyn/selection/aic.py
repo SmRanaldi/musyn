@@ -28,13 +28,13 @@ IEEE Trans Neural Syst Rehabil Eng.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 from joblib import Parallel, delayed
 
 from musyn.decomposition.init_strategies import InitStrategy
 from musyn.decomposition.nnmf import run_nnmf_multi
-from typing import Literal
-
 from musyn.selection.noise import paper_sdn_variance, reference_sdn_variance
 from musyn.selection.wavelet_dof import compute_total_dof
 
