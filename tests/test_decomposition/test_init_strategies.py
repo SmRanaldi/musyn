@@ -57,3 +57,10 @@ def test_get_init_dispatcher(rng):
         assert C.shape == (3, 500)
         assert (W >= 0).all()
         assert (C >= 0).all()
+
+
+def test_init_sparse_peaks_on_distinct_muscles():
+    # NN_mat_fact_sparse.m draws the peak rows with randperm: no repeats while k <= M
+    for seed in range(50):
+        W, _ = init_sparse(8, 100, 8, rng=seed)
+        assert len(set(np.argmax(W, axis=0))) == 8

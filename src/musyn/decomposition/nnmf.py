@@ -20,10 +20,11 @@ def run_nnmf(
     D: np.ndarray,
     n_synergies: int,
     init: InitStrategy = "sparse",
-    max_iter: int = 1000,
-    tol: float = 1e-4,
+    max_iter: int = 100_000,
+    tol: float = 1e-5,
     rng=None,
     callback: Callable | None = None,
+    window: int = 30,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF with multiplicative update rules.
@@ -41,12 +42,20 @@ def run_nnmf(
         Initialization strategy. 'sparse' is empirically best
         (Soomro et al. 2018).
     max_iter : int
-        Maximum update iterations. Default 1000.
+        Maximum update iterations. Default 100000, as in the reference
+        MATLAB implementation (``NN_mat_fact_sparse.m``).
     tol : float
-        Convergence threshold on relative change of reconstruction
-        error. Default 1e-4.
+        Stop when the reconstruction error changed by less than
+        ``tol * error`` over the last ``window`` iterations. Default 1e-5.
+        The reference MATLAB code stops on an absolute change < 1e-5 of
+        ||D - WC||_F over 30 iterations; the relative form used here is the
+        same test for ||D - WC||_F = 1 and does not depend on the amplitude
+        scale of D.
     rng : int, np.random.Generator, or None
         Random seed / generator.
+    window : int
+        Number of iterations over which the error change is measured.
+        Default 30 (reference MATLAB code).
     callback : callable, optional
         Called each iteration as ``callback(iteration, W, C, error)``.
 
@@ -68,9 +77,7 @@ def run_nnmf(
     """
     W, C = get_init(init, D, n_synergies, rng)
 
-    error_history = []
-    prev_error = reconstruction_error(D, W, C)
-    error_history.append(prev_error)
+    error_history = [reconstruction_error(D, W, C)]
     converged = False
 
     for it in range(max_iter):
@@ -82,10 +89,11 @@ def run_nnmf(
         if callback is not None:
             callback(it, W, C, error)
 
-        if prev_error > 0 and abs(prev_error - error) / prev_error < tol:
-            converged = True
-            break
-        prev_error = error
+        if it >= window:
+            past = error_history[-1 - window]
+            if past > 0 and abs(past - error) < tol * past:
+                converged = True
+                break
 
     return W, C, {
         "n_iter": it + 1,
@@ -100,9 +108,10 @@ def run_nnmf_multi(
     n_synergies: int,
     n_runs: int = 10,
     init: InitStrategy = "sparse",
-    max_iter: int = 1000,
-    tol: float = 1e-4,
+    max_iter: int = 100_000,
+    tol: float = 1e-5,
     rng=None,
+    window: int = 30,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF ``n_runs`` times and return the solution with minimum error.
@@ -119,6 +128,8 @@ def run_nnmf_multi(
     tol : float
     rng : int, np.random.Generator, or None
         Master seed; each run gets an independent child generator.
+    window : int
+        See ``run_nnmf``.
 
     Returns
     -------
@@ -135,7 +146,7 @@ def run_nnmf_multi(
 
     for run_idx, seed in enumerate(seeds):
         W, C, info = run_nnmf(D, n_synergies, init=init, max_iter=max_iter,
-                               tol=tol, rng=int(seed))
+                               tol=tol, rng=int(seed), window=window)
         if info["final_error"] < best_error:
             best_error = info["final_error"]
             best_W, best_C, best_info = W, C, info

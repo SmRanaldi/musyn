@@ -171,7 +171,12 @@ def init_sparse(
     rng = _resolve_rng(rng)
     W = rng.uniform(w_low, w_high, size=(n_muscles, n_synergies))
     # Set one random element per column to the peak range
-    peak_rows = rng.integers(0, n_muscles, size=n_synergies)
+    # Distinct muscles for the peaks while k <= M (randperm in the reference
+    # NN_mat_fact_sparse.m), so that no two synergies start from the same muscle.
+    if n_synergies <= n_muscles:
+        peak_rows = rng.permutation(n_muscles)[:n_synergies]
+    else:
+        peak_rows = rng.integers(0, n_muscles, size=n_synergies)
     peak_vals = rng.uniform(peak_low, peak_high, size=n_synergies)
     for i, (row, val) in enumerate(zip(peak_rows, peak_vals)):
         W[row, i] = val
