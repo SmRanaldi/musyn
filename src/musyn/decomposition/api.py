@@ -21,8 +21,8 @@ def extract_synergies(
     n_synergies: int,
     init: InitStrategy = "sparse",
     n_runs: int = 10,
-    max_iter: int = 1000,
-    tol: float = 1e-4,
+    max_iter: int = 100_000,
+    tol: float = 1e-5,
     normalize_W: bool = True,
     seed=None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -51,9 +51,10 @@ def extract_synergies(
         (minimum Frobenius reconstruction error) is returned.
         Default 10.
     max_iter : int
-        Maximum multiplicative update iterations per run. Default 1000.
+        Maximum multiplicative update iterations per run. Default 100000.
     tol : float
-        Convergence threshold on relative error change. Default 1e-4.
+        Stop when ||D - WC||_F changed by less than ``tol`` (absolute) over
+        the last 30 iterations. Default 1e-5 (see ``run_nnmf``).
     normalize_W : bool
         If True, normalize each column of W to unit L1-norm and rescale
         C rows accordingly. This is the standard convention and makes

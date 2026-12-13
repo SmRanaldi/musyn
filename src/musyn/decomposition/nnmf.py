@@ -13,17 +13,18 @@ from collections.abc import Callable
 import numpy as np
 
 from musyn.decomposition.init_strategies import InitStrategy, get_init
-from musyn.decomposition.updates import reconstruction_error, update_C, update_W
+from musyn.decomposition.updates import reconstruction_error
 
 
 def run_nnmf(
     D: np.ndarray,
     n_synergies: int,
     init: InitStrategy = "sparse",
-    max_iter: int = 1000,
-    tol: float = 1e-4,
+    max_iter: int = 100_000,
+    tol: float = 1e-5,
     rng=None,
     callback: Callable | None = None,
+    window: int = 30,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF with multiplicative update rules.
@@ -41,12 +42,18 @@ def run_nnmf(
         Initialization strategy. 'sparse' is empirically best
         (Soomro et al. 2018).
     max_iter : int
-        Maximum update iterations. Default 1000.
+        Maximum update iterations. Default 100000, as in the reference
+        MATLAB implementation (``NN_mat_fact_sparse.m``).
     tol : float
-        Convergence threshold on relative change of reconstruction
-        error. Default 1e-4.
+        Stop when ||D - WC||_F changed by less than ``tol`` (absolute) over
+        the last ``window`` iterations. Default 1e-5, as in the reference
+        MATLAB code. Being absolute, the test depends on the amplitude scale
+        of D, exactly as in the reference code.
     rng : int, np.random.Generator, or None
         Random seed / generator.
+    window : int
+        Number of iterations over which the error change is measured.
+        Default 30 (reference MATLAB code).
     callback : callable, optional
         Called each iteration as ``callback(iteration, W, C, error)``.
 
@@ -62,30 +69,36 @@ def run_nnmf(
 
     Notes
     -----
-    Update rules (Soomro et al. 2018, Eq. 2-3):
-      W ← W * (D C^T) / (W C C^T + ε)
+    Update rules (Soomro et al. 2018, Eq. 2-3), C first as in the reference
+    MATLAB code:
       C ← C * (W^T D) / (W^T W C + ε)
+      W ← W * (D C^T) / (W C C^T + ε)
     """
     W, C = get_init(init, D, n_synergies, rng)
+    D = np.asarray(D, dtype=float)
+    eps = np.finfo(float).eps
+    norm_D2 = float(np.sum(D * D))
 
-    error_history = []
-    prev_error = reconstruction_error(D, W, C)
-    error_history.append(prev_error)
+    error_history = [reconstruction_error(D, W, C)]
     converged = False
 
     for it in range(max_iter):
-        W = update_W(D, W, C)
-        C = update_C(D, W, C)
-        error = reconstruction_error(D, W, C)
+        # H (= C) first, then W, as in NN_mat_fact_sparse.m
+        C = C * (W.T @ D) / (W.T @ W @ C + eps)
+        DCt = D @ C.T
+        CCt = C @ C.T
+        W = W * DCt / (W @ CCt + eps)
+        # ||D - WC||_F^2 = ||D||^2 - 2<W, D C^T> + <W^T W, C C^T>, reusing the products above
+        sq = norm_D2 - 2.0 * float(np.sum(W * DCt)) + float(np.sum((W.T @ W) * CCt))
+        error = float(np.sqrt(max(sq, 0.0)))
         error_history.append(error)
 
         if callback is not None:
             callback(it, W, C, error)
 
-        if prev_error > 0 and abs(prev_error - error) / prev_error < tol:
+        if it >= window and abs(error_history[-1 - window] - error) < tol:
             converged = True
             break
-        prev_error = error
 
     return W, C, {
         "n_iter": it + 1,
@@ -100,9 +113,10 @@ def run_nnmf_multi(
     n_synergies: int,
     n_runs: int = 10,
     init: InitStrategy = "sparse",
-    max_iter: int = 1000,
-    tol: float = 1e-4,
+    max_iter: int = 100_000,
+    tol: float = 1e-5,
     rng=None,
+    window: int = 30,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF ``n_runs`` times and return the solution with minimum error.
@@ -119,6 +133,8 @@ def run_nnmf_multi(
     tol : float
     rng : int, np.random.Generator, or None
         Master seed; each run gets an independent child generator.
+    window : int
+        See ``run_nnmf``.
 
     Returns
     -------
@@ -135,7 +151,7 @@ def run_nnmf_multi(
 
     for run_idx, seed in enumerate(seeds):
         W, C, info = run_nnmf(D, n_synergies, init=init, max_iter=max_iter,
-                               tol=tol, rng=int(seed))
+                               tol=tol, rng=int(seed), window=window)
         if info["final_error"] < best_error:
             best_error = info["final_error"]
             best_W, best_C, best_info = W, C, info

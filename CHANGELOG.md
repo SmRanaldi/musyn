@@ -8,6 +8,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Wavelet DoF (`selection/wavelet_dof.py`) now returns the same values as
+  `DoFWaveletEvents.m` (NSyn_Criteria v2.0), checked against MATLAB R2026a:
+  n = floor(log2 N) DWT levels (was n − 1); decorrelation threshold
+  −0.05·max|diff(cpCD)| (was the mean); NaN correlations ignored as MATLAB
+  `max` does (a NaN made the threshold NaN and sent every such cycle to the
+  deepest level, the smallest DoF); polyphase resampling as MATLAB
+  `resample` (was FFT). The old code gave on average 38% less DoF than the
+  reference on simulated data, which changed the selected k in 1 case out
+  of 3.
+- NMF follows `NN_mat_fact_sparse.m`: C (H) is updated before W, and the
+  run stops when ||D − WC||_F changes by less than 1e-5 (absolute) over a
+  window of 30 iterations, up to 100000 iterations (was a per-iteration
+  relative change < 1e-4 and at most 1000 iterations, which stopped after
+  ~400 iterations against ~4500 in MATLAB). The error is computed from the
+  products already formed by the updates, without rebuilding D − WC.
+- Sparse NMF initialisation puts the peaks of the k columns of W on
+  distinct muscles when k ≤ M (randperm in the reference code).
 - AIC likelihood now follows Ranaldi et al. (2021) and the MATLAB reference
   code (NSyn_Criteria v2.0): σ²_ij = var(M) + σ²_SDN with the
   signal-dependent-noise term of `noiseHVar.m`. The previous formula,

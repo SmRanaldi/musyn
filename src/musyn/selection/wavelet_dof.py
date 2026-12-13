@@ -1,7 +1,9 @@
 """
 Daubechies-5 wavelet-based degrees-of-freedom (DoF) estimation.
 
-Direct Python port of DoFWaveletEvents from the reference implementation.
+Python port of ``DoFWaveletEvents.m`` (SmRanaldi/NSyn_Criteria, v2.0, Feb 2021),
+the code that produced the results of Ranaldi et al. (2021). On the same
+activations it returns the same DoF as the MATLAB function.
 
 The algorithm operates on **event-segmented** signals: the activation row is
 split into cycles (gait cycles, movement repetitions) by providing
@@ -9,14 +11,16 @@ event-boundary indices, and DoF is computed independently for each cycle then
 **summed**. Without segmentation the DoF scale is wrong and the AIC curve
 loses its ascending phase.
 
-Key algorithm per segment:
-  1. Iterative single-level DWT, n-1 levels total (n = floor(log2(N))).
-  2. Resample each level's CA and CD back to segment length; compute periodogram.
-  3. Correlate the detail periodogram (first L = round(L_pS/2^i) bins) with
-     the signal periodogram at each level → cpCD vector.
+Key algorithm per segment (MATLAB indices are 1-based):
+  1. Iterative single-level DWT, n levels (n = floor(log2(N))).
+  2. Resample each level's CA and CD back to segment length (polyphase FIR,
+     as MATLAB ``resample``); remove the mean; compute the periodogram.
+  3. Correlate the detail periodogram of level i (first L = round(L_pS/2^(i-1))
+     bins) with the signal periodogram → cpCD vector.
   4. Decorrelation level h: first index where diff(cpCD) exceeds
-     ``-0.05 * mean(|diff(cpCD)|)``.
-  5. DoF_cycle = len(CA[h+1]) * (1 + min(1, P_D[h+1] / P_A[h+1])).
+     ``-0.05 * max(|diff(cpCD)|)`` (NaN values ignored, as MATLAB ``max``);
+     h = n - 1 if none, and h is clamped to n - 1.
+  5. DoF_cycle = len(CA{h+1}) * (1 + min(1, P_D{h+1} / P_A{h+1})).
   6. Total DoF for the row = sum over all cycles.
 
 References
@@ -27,9 +31,11 @@ IEEE Trans Neural Syst Rehabil Eng.
 """
 from __future__ import annotations
 
+from math import gcd
+
 import numpy as np
 from scipy.signal import periodogram as scipy_periodogram
-from scipy.signal import resample as scipy_resample
+from scipy.signal import resample_poly
 
 try:
     import pywt
@@ -47,72 +53,68 @@ def _check_pywt() -> None:
         )
 
 
+def _resample_to(x: np.ndarray, n: int) -> np.ndarray:
+    """MATLAB ``resample(x, n, len(x))``: polyphase FIR with a Kaiser (beta 5) window."""
+    g = gcd(n, len(x))
+    return resample_poly(x, n // g, len(x) // g, window=("kaiser", 5.0))
+
+
 def _compute_dof_segment(segment: np.ndarray, wavelet: str) -> float:
     """
-    DoF for a single mean-removed signal segment.
+    DoF for a single signal segment (mean removed here).
 
-    Matches the inner loop body of DoFWaveletEvents from the reference
-    implementation. Returns max(1, DoF) so degenerate segments contribute
-    at least 1.
+    Matches the inner loop body of ``DoFWaveletEvents.m``. Returns max(1, DoF)
+    so degenerate segments contribute at least 1.
     """
-    signal = segment - np.mean(segment)
+    signal = np.asarray(segment, dtype=float)
+    signal = signal - np.mean(signal)
     N = len(signal)
     n = int(np.floor(np.log2(N)))
     if n < 2:
         return 1.0
 
-    # --- Level 1 DWT (outside the loop, as in the reference)
-    ca, cd = pywt.dwt(signal, wavelet)
-    lca = [len(ca)]
-    rca = scipy_resample(ca, N)
-    rca -= np.mean(rca)
-    rcd = scipy_resample(cd, N)
-    rcd -= np.mean(rcd)
-    pca_list = [scipy_periodogram(rca, nfft=N)[1]]
-    pcd_list = [scipy_periodogram(rcd, nfft=N)[1]]
-
-    # --- Levels 2..n-1  (n-2 additional iterations, for n-1 total)
-    for _ in range(n - 2):
+    lca, pca, pcd = [], [], []
+    ca = signal
+    for _ in range(n):
         ca, cd = pywt.dwt(ca, wavelet)
         lca.append(len(ca))
-        rca = scipy_resample(ca, N)
+        rca = _resample_to(ca, N)
         rca -= np.mean(rca)
-        rcd = scipy_resample(cd, N)
+        rcd = _resample_to(cd, N)
         rcd -= np.mean(rcd)
-        pca_list.append(scipy_periodogram(rca, nfft=N)[1])
-        pcd_list.append(scipy_periodogram(rcd, nfft=N)[1])
+        pca.append(scipy_periodogram(rca, nfft=N, detrend=False)[1])
+        pcd.append(scipy_periodogram(rcd, nfft=N, detrend=False)[1])
 
-    ps = scipy_periodogram(signal, nfft=N)[1]
+    ps = scipy_periodogram(signal, nfft=N, detrend=False)[1]
     L_ps = len(ps)
-    n_levels = len(pca_list)  # = n - 1
 
-    # --- Correlation between each detail spectrum and the signal spectrum.
-    # L2-normalize each slice before corrcoef (matches reference).
-    cpCD = np.empty(n_levels)
-    for i in range(n_levels):
-        L = max(1, min(int(np.round(L_ps / (2 ** i))), L_ps))
-        pcd_i = pcd_list[i][:L]
-        ps_i = ps[:L]
-        cpCD[i] = float(np.corrcoef(
-            pcd_i / (np.linalg.norm(pcd_i) + 1e-7),
-            ps_i / (np.linalg.norm(ps_i) + 1e-7),
-        )[0, 1])
+    # Correlation between each detail spectrum and the signal spectrum,
+    # on L2-normalized slices (NaN when a slice is constant, as MATLAB corr).
+    cpCD = np.empty(n)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for i in range(n):
+            L = max(1, min(int(np.round(L_ps / (2 ** i))), L_ps))
+            a = pcd[i][:L]
+            b = ps[:L]
+            if L < 2 or np.std(a) == 0 or np.std(b) == 0:
+                cpCD[i] = np.nan
+            else:
+                cpCD[i] = float(np.corrcoef(a / np.linalg.norm(a), b / np.linalg.norm(b))[0, 1])
 
-    # --- Decorrelation index: threshold is -0.05 * mean(|diff|)
-    diff_cpCD = np.diff(cpCD)
-    if len(diff_cpCD) == 0:
-        idx = len(lca) - 2  # single level: -1, Python negative indexing gives [0]
-    else:
-        mean_abs = float(np.mean(np.abs(diff_cpCD)))
-        threshold = -0.05 * mean_abs
-        candidates = np.where(diff_cpCD > threshold)[0]
-        idx = int(candidates[0]) if len(candidates) > 0 else len(lca) - 2
-        idx = min(idx, len(lca) - 2)  # clamp (reference: if idxCD > len(lca)-2)
+    # Decorrelation index (0-based here; MATLAB idx = this + 1).
+    d = np.diff(cpCD)
+    finite = np.isfinite(d)
+    idx = n - 2  # fallback: CA of the last level
+    if finite.any():
+        threshold = -0.05 * float(np.max(np.abs(d[finite])))
+        hits = np.where(finite & (d > threshold))[0]
+        if len(hits):
+            idx = min(int(hits[0]), n - 2)
 
-    # --- DoF = CA_length * (1 + min(1, P_detail / P_approx))
-    p_d = float(np.sum(pcd_list[idx + 1]))
-    p_a = float(np.sum(pca_list[idx + 1]))
-    ratio = min(1.0, p_d / p_a) if p_a > 0.0 else 0.0
+    # DoF = len(CA{h+1}) * (1 + min(1, P_detail / P_approx))
+    p_d = float(np.sum(pcd[idx + 1]))
+    p_a = float(np.sum(pca[idx + 1]))
+    ratio = min(1.0, p_d / p_a) if p_a > 0.0 else 1.0
     dof = float(lca[idx + 1]) * (1.0 + ratio)
 
     return 1.0 if np.isnan(dof) else max(1.0, dof)
