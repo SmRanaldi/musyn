@@ -53,9 +53,8 @@ def extract_synergies(
     max_iter : int
         Maximum multiplicative update iterations per run. Default 100000.
     tol : float
-        Stop when the reconstruction error changed by less than
-        ``tol * error`` over the last 30 iterations. Default 1e-5
-        (see ``run_nnmf``).
+        Stop when ||D - WC||_F changed by less than ``tol`` (absolute) over
+        the last 30 iterations. Default 1e-5 (see ``run_nnmf``).
     normalize_W : bool
         If True, normalize each column of W to unit L1-norm and rescale
         C rows accordingly. This is the standard convention and makes

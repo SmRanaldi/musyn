@@ -17,13 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `resample` (was FFT). The old code gave on average 38% less DoF than the
   reference on simulated data, which changed the selected k in 1 case out
   of 3.
-- NMF stopping rule follows `NN_mat_fact_sparse.m`: stop when
-  ||D − WC||_F changes by less than `tol` over a window of 30 iterations,
-  up to 100000 iterations (was a per-iteration relative change < 1e-4 and
-  at most 1000 iterations, which stopped after ~400 iterations against
-  ~4500 in MATLAB). The change is measured relative to the error
-  (`tol = 1e-5`), so it does not depend on the amplitude scale of D. NMF
-  runs are therefore slower.
+- NMF follows `NN_mat_fact_sparse.m`: C (H) is updated before W, and the
+  run stops when ||D − WC||_F changes by less than 1e-5 (absolute) over a
+  window of 30 iterations, up to 100000 iterations (was a per-iteration
+  relative change < 1e-4 and at most 1000 iterations, which stopped after
+  ~400 iterations against ~4500 in MATLAB). The error is computed from the
+  products already formed by the updates, without rebuilding D − WC.
 - Sparse NMF initialisation puts the peaks of the k columns of W on
   distinct muscles when k ≤ M (randperm in the reference code).
 - AIC likelihood now follows Ranaldi et al. (2021) and the MATLAB reference

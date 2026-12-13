@@ -13,7 +13,7 @@ from collections.abc import Callable
 import numpy as np
 
 from musyn.decomposition.init_strategies import InitStrategy, get_init
-from musyn.decomposition.updates import reconstruction_error, update_C, update_W
+from musyn.decomposition.updates import reconstruction_error
 
 
 def run_nnmf(
@@ -45,12 +45,10 @@ def run_nnmf(
         Maximum update iterations. Default 100000, as in the reference
         MATLAB implementation (``NN_mat_fact_sparse.m``).
     tol : float
-        Stop when the reconstruction error changed by less than
-        ``tol * error`` over the last ``window`` iterations. Default 1e-5.
-        The reference MATLAB code stops on an absolute change < 1e-5 of
-        ||D - WC||_F over 30 iterations; the relative form used here is the
-        same test for ||D - WC||_F = 1 and does not depend on the amplitude
-        scale of D.
+        Stop when ||D - WC||_F changed by less than ``tol`` (absolute) over
+        the last ``window`` iterations. Default 1e-5, as in the reference
+        MATLAB code. Being absolute, the test depends on the amplitude scale
+        of D, exactly as in the reference code.
     rng : int, np.random.Generator, or None
         Random seed / generator.
     window : int
@@ -71,29 +69,36 @@ def run_nnmf(
 
     Notes
     -----
-    Update rules (Soomro et al. 2018, Eq. 2-3):
-      W ← W * (D C^T) / (W C C^T + ε)
+    Update rules (Soomro et al. 2018, Eq. 2-3), C first as in the reference
+    MATLAB code:
       C ← C * (W^T D) / (W^T W C + ε)
+      W ← W * (D C^T) / (W C C^T + ε)
     """
     W, C = get_init(init, D, n_synergies, rng)
+    D = np.asarray(D, dtype=float)
+    eps = np.finfo(float).eps
+    norm_D2 = float(np.sum(D * D))
 
     error_history = [reconstruction_error(D, W, C)]
     converged = False
 
     for it in range(max_iter):
-        W = update_W(D, W, C)
-        C = update_C(D, W, C)
-        error = reconstruction_error(D, W, C)
+        # H (= C) first, then W, as in NN_mat_fact_sparse.m
+        C = C * (W.T @ D) / (W.T @ W @ C + eps)
+        DCt = D @ C.T
+        CCt = C @ C.T
+        W = W * DCt / (W @ CCt + eps)
+        # ||D - WC||_F^2 = ||D||^2 - 2<W, D C^T> + <W^T W, C C^T>, reusing the products above
+        sq = norm_D2 - 2.0 * float(np.sum(W * DCt)) + float(np.sum((W.T @ W) * CCt))
+        error = float(np.sqrt(max(sq, 0.0)))
         error_history.append(error)
 
         if callback is not None:
             callback(it, W, C, error)
 
-        if it >= window:
-            past = error_history[-1 - window]
-            if past > 0 and abs(past - error) < tol * past:
-                converged = True
-                break
+        if it >= window and abs(error_history[-1 - window] - error) < tol:
+            converged = True
+            break
 
     return W, C, {
         "n_iter": it + 1,
