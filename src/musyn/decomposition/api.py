@@ -19,10 +19,10 @@ from musyn.utils.validation import check_emg_matrix, check_n_synergies
 def extract_synergies(
     D: np.ndarray | list,
     n_synergies: int,
-    init: InitStrategy = "sparse",
+    init: InitStrategy = "rand",
     n_runs: int = 10,
-    max_iter: int = 100_000,
-    tol: float = 1e-5,
+    max_iter: int | None = None,
+    tol: float | None = None,
     normalize_W: bool = True,
     seed=None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -44,17 +44,20 @@ def extract_synergies(
         Number of synergies k to extract (1 ≤ k ≤ min(M, N)).
         Use ``select_synergy_number`` to determine k objectively.
     init : {'rand', 'nsvd', 'sparse'}
-        Initialization strategy. 'sparse' (default) is empirically best
-        (Soomro et al. 2018).
+        Initialization strategy. Default 'rand', which with the other
+        defaults reproduces the NMF of the reference code (MATLAB ``nnmf``,
+        'mult', 10 replicates; see ``run_nnmf``). 'sparse' reproduces
+        ``NN_mat_fact_sparse.m`` (Soomro et al. 2018).
     n_runs : int
         Number of independent NMF restarts; the best solution
         (minimum Frobenius reconstruction error) is returned.
         Default 10.
-    max_iter : int
-        Maximum multiplicative update iterations per run. Default 100000.
-    tol : float
-        Stop when ||D - WC||_F changed by less than ``tol`` (absolute) over
-        the last 30 iterations. Default 1e-5 (see ``run_nnmf``).
+    max_iter : int, optional
+        Maximum update iterations per run. Default 1000 for 'rand',
+        100000 for 'sparse' and 'nsvd' (see ``run_nnmf``).
+    tol : float, optional
+        Convergence tolerance. Default 1e-4 for 'rand', 1e-5 for 'sparse'
+        and 'nsvd' (see ``run_nnmf``).
     normalize_W : bool
         If True, normalize each column of W to unit L1-norm and rescale
         C rows accordingly. This is the standard convention and makes

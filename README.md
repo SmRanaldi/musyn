@@ -109,10 +109,10 @@ NMF-based muscle synergy extraction (Soomro et al. 2018).
 |----------|------|---------|-------------|
 | `envelope` | array (M, N) | — | Non-negative envelope matrix |
 | `n_synergies` | int | — | Number of synergies k |
-| `init` | str | `'sparse'` | Initialisation: `'rand'`, `'nsvd'`, `'sparse'` |
+| `init` | str | `'rand'` | Initialisation: `'rand'`, `'nsvd'`, `'sparse'`. The defaults reproduce the NMF of the reference MATLAB code: `'rand'` = `nnmf` ('mult', 10 replicates, MaxIter 1000, TolFun/TolX 1e-4); `'sparse'` = `NN_mat_fact_sparse.m` |
 | `n_runs` | int | 10 | NMF restarts (best solution returned) |
-| `max_iter` | int | 5000 | Max multiplicative-update iterations |
-| `tol` | float | 1e-4 | Convergence tolerance |
+| `max_iter` | int | None | Max iterations; None = 1000 for `'rand'`, 100000 for `'sparse'`/`'nsvd'` |
+| `tol` | float | None | Convergence tolerance; None = 1e-4 for `'rand'`, 1e-5 for `'sparse'`/`'nsvd'` |
 
 Returns:
 - `W`: synergy matrix, shape (M, k)
@@ -145,7 +145,7 @@ Daubechies-5 wavelet-based effective degrees of freedom for synergy i.
 | `k_range` | range or list | `range(1, M+1)` | Synergy counts to evaluate |
 | `method` | str | `'min'` | Selection criterion (see table below) |
 | `events` | array-like of int | None | Segment-boundary indices (strongly recommended) |
-| `n_runs` | int | 5 | NMF restarts per k |
+| `n_runs` | int | 10 | NMF restarts per k |
 | `wavelet` | str | `'db5'` | Wavelet for DoF estimation |
 | `n_jobs` | int | -1 | Parallel jobs for k-sweep |
 | `return_full` | bool | False | Return full result dict |

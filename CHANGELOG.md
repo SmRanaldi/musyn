@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- NMF defaults now reproduce the NMF used by the reference code for the
+  simulations of Ranaldi et al. (2021) (`synergiesAICWavelet.m`, init
+  'rand'): MATLAB `nnmf` with the multiplicative algorithm, 10 replicates,
+  MaxIter 1000, TolFun 1e-4, TolX 1e-4. `init` defaults to `'rand'` and
+  `n_runs` to 10 in `extract_synergies`, `select_synergy_number`,
+  `aic_curve`, `run_nnmf` and `run_nnmf_multi` (were `'sparse'`, and 5 runs
+  for the AIC). The 'rand' path follows `nnmf` exactly (checked against
+  MATLAB R2026a to 1e-14): updates with max(0, ·) and eps(numerator), stop
+  on TolX (largest relative change of W or C) or TolFun (decrease of the
+  RMS residual ≤ TolFun·max(1, previous)), output rescaled to unit-norm
+  rows of C and sorted by decreasing ‖W_i‖², and first replicate started
+  from the exact factorisation when k equals the rows or columns of D.
+  `init='sparse'` keeps the `NN_mat_fact_sparse.m` rule. `max_iter` and
+  `tol` default to None (the reference value for the chosen init); new
+  arguments `stop` ('delta' | 'window'), `tol_x`, `W0`, `C0`.
+
 ### Fixed
 - Wavelet DoF (`selection/wavelet_dof.py`) now returns the same values as
   `DoFWaveletEvents.m` (NSyn_Criteria v2.0), checked against MATLAB R2026a:
