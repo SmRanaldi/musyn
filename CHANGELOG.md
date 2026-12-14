@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Event-free segmentation for the wavelet DoF (`musyn.selection.segmentation`):
+  `estimate_period` (fundamental period from the autocorrelation),
+  `random_windows` (K windows of one period ±20%, random starts) and
+  `n_windows_for_coverage`. `compute_wavelet_dof`, `compute_total_dof`,
+  `compute_aic_for_k` and `aic_curve` accept `windows`; the DoF is estimated
+  as N · Σ DoF_w / Σ L_w. `select_synergy_number(segmentation='random',
+  n_windows=…, coverage=…, period=…)`. The default stays
+  `segmentation='events'`, as in the reference code.
+
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the
   simulations of Ranaldi et al. (2021) (`synergiesAICWavelet.m`, init

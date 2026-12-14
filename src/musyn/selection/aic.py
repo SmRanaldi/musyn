@@ -105,6 +105,7 @@ def compute_aic_for_k(
     compute_dof: bool = True,
     likelihood: Likelihood = "reference",
     sdn_c: float = 0.175,
+    windows: list[tuple[int, int]] | None = None,
 ) -> tuple[float | None, np.ndarray, np.ndarray]:
     """
     Compute AIC for a single synergy count k.
@@ -122,6 +123,9 @@ def compute_aic_for_k(
     init : InitStrategy
     events : 1D array-like of int, optional
         Segment-boundary indices for per-cycle DoF estimation.
+    windows : list of (start, stop), optional
+        Event-free DoF estimation on random windows (see
+        ``musyn.selection.segmentation``). Overrides ``events`` for the DoF.
     rng : seed
     likelihood : {'reference', 'paper', 'legacy'}
         Noise model of the likelihood term (see module docstring).
@@ -147,7 +151,7 @@ def compute_aic_for_k(
     rec = W @ C
     L = compute_likelihood(M_matrix, rec, W, C, likelihood=likelihood,
                            sdn_c=sdn_c, events=events)
-    total_dof = compute_total_dof(C, wavelet=wavelet, events=events)
+    total_dof = compute_total_dof(C, wavelet=wavelet, events=events, windows=windows)
     return L + 2.0 * k * n_muscles + 2.0 * total_dof, W, C
 
 
@@ -163,6 +167,7 @@ def aic_curve(
     compute_dof: bool = True,
     likelihood: Likelihood = "reference",
     sdn_c: float = 0.175,
+    windows: list[tuple[int, int]] | None = None,
 ) -> tuple[np.ndarray | None, list[tuple[np.ndarray, np.ndarray]]]:
     """
     Compute AIC for each k in k_range (parallelised).
@@ -175,6 +180,8 @@ def aic_curve(
     n_runs : int
     init : InitStrategy
     events : 1D array-like of int, optional
+    windows : list of (start, stop), optional
+        Same windows for every k (see ``compute_aic_for_k``).
     n_jobs : int
     rng : seed
     compute_dof : bool
@@ -198,7 +205,7 @@ def aic_curve(
             M_matrix, k, n_muscles,
             wavelet=wavelet, n_runs=n_runs, init=init,
             events=events, rng=int(seed), compute_dof=compute_dof,
-            likelihood=likelihood, sdn_c=sdn_c,
+            likelihood=likelihood, sdn_c=sdn_c, windows=windows,
         )
         for k, seed in zip(k_range, seeds)
     )

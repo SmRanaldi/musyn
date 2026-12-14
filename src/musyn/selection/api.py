@@ -14,6 +14,11 @@ import numpy as np
 from musyn.decomposition.init_strategies import InitStrategy
 from musyn.selection.aic import aic_curve
 from musyn.selection.criteria import SelectionMethod, select_synergy_count
+from musyn.selection.segmentation import (
+    estimate_period,
+    n_windows_for_coverage,
+    random_windows,
+)
 from musyn.utils.validation import check_emg_matrix
 
 # Methods that select from an AIC curve (and therefore need the expensive,
@@ -36,6 +41,10 @@ def select_synergy_number(
     seed=None,
     likelihood: str = "reference",
     sdn_c: float = 0.175,
+    segmentation: str = "events",
+    n_windows: int | None = None,
+    coverage: float | None = None,
+    period: int | None = None,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -98,6 +107,21 @@ def select_synergy_number(
         formula, whose result depends on the envelope amplitude scale.
     sdn_c : float
         Constant-CV coefficient c for ``likelihood='paper'``. Default 0.175.
+    segmentation : {'events', 'random'}
+        How the activations are cut for the wavelet DoF. 'events' (default)
+        uses ``events`` as in the reference code. 'random' needs no events:
+        the DoF is estimated on random windows of about one fundamental
+        period and rescaled to the signal length (see
+        ``musyn.selection.segmentation``). The same windows are used for
+        every k.
+    n_windows : int, optional
+        'random' only: number of windows K. Default: as many as the periods
+        in the signal (``coverage=1``).
+    coverage : float, optional
+        'random' only: alternative to ``n_windows``, K = round(coverage · N / T0).
+    period : int, optional
+        'random' only: window length T0 in samples. Default: estimated from
+        the autocorrelation of ``M_matrix`` (``estimate_period``).
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).
@@ -108,7 +132,8 @@ def select_synergy_number(
         Optimal number of synergies.
     result : dict, optional
         Only if ``return_full=True``. Keys:
-        ``k_opt``, ``aic_values``, ``k_range``, ``solutions``, ``method``.
+        ``k_opt``, ``aic_values``, ``k_range``, ``solutions``, ``method``;
+        with ``segmentation='random'`` also ``period`` and ``windows``.
 
     References
     ----------
@@ -136,12 +161,24 @@ def select_synergy_number(
     else:
         k_range = list(k_range)
 
+    windows = None
+    if segmentation == "random":
+        if period is None:
+            period = estimate_period(M_matrix)
+        if n_windows is None:
+            n_windows = n_windows_for_coverage(M_matrix.shape[1], period,
+                                               1.0 if coverage is None else coverage)
+        win_seed = np.random.default_rng(seed).integers(0, 2**31)
+        windows = random_windows(M_matrix.shape[1], period, n_windows, rng=int(win_seed))
+    elif segmentation != "events":
+        raise ValueError(f"segmentation must be 'events' or 'random', got {segmentation!r}")
+
     aic_values, solutions = aic_curve(
         M_matrix, k_range,
         wavelet=wavelet, n_runs=n_runs, init=init,
         events=events, n_jobs=n_jobs, rng=seed,
         compute_dof=method in _NEEDS_AIC_CURVE,
-        likelihood=likelihood, sdn_c=sdn_c,
+        likelihood=likelihood, sdn_c=sdn_c, windows=windows,
     )
 
     k_opt = select_synergy_count(
@@ -158,5 +195,6 @@ def select_synergy_number(
             "k_range": k_range,
             "solutions": solutions,
             "method": method,
+            **({"period": period, "windows": windows} if windows is not None else {}),
         }
     return k_opt

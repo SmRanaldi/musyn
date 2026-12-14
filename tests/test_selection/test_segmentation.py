@@ -1,0 +1,61 @@
+"""Event-free random-window segmentation for the wavelet DoF."""
+import numpy as np
+import pytest
+
+pytest.importorskip("pywt")
+
+from musyn.selection.segmentation import (  # noqa: E402
+    estimate_period,
+    n_windows_for_coverage,
+    random_windows,
+)
+from musyn.selection.wavelet_dof import compute_wavelet_dof  # noqa: E402
+
+
+def _cyclic(T=250, ncyc=8, seed=0):
+    rng = np.random.default_rng(seed)
+    one = np.r_[np.hanning(int(0.6 * T)), np.zeros(T - int(0.6 * T))]
+    x = np.tile(one, ncyc) + 0.001
+    return x * (1 + 0.02 * rng.standard_normal(len(x)))
+
+
+def test_estimate_period_on_cycles():
+    M = np.vstack([np.roll(_cyclic(T=300, seed=s), 40 * s) for s in range(4)])
+    assert abs(estimate_period(M) - 300) <= 3
+
+
+def test_random_windows_bounds_and_lengths():
+    w = random_windows(1000, 200, 50, rng=0)
+    assert len(w) == 50
+    for a, b in w:
+        assert 0 <= a < b <= 1000
+        assert 160 <= b - a <= 240
+
+
+def test_coverage():
+    assert n_windows_for_coverage(2000, 250, 1.0) == 8
+    assert n_windows_for_coverage(2000, 250, 0.01) == 1
+
+
+def test_windows_estimate_matches_events_on_identical_cycles():
+    x = _cyclic(T=250, ncyc=8)
+    ev = np.arange(0, 2001, 250)
+    d_ev = compute_wavelet_dof(x, events=ev)
+    d_rw = compute_wavelet_dof(x, windows=random_windows(len(x), 250, 40, rng=1))
+    assert d_rw == pytest.approx(d_ev, rel=0.15)
+    # one window per cycle placed on the cycles = events
+    cycles = [(int(a), int(b)) for a, b in zip(ev[:-1], ev[1:])]
+    assert compute_wavelet_dof(x, windows=cycles) == pytest.approx(d_ev, rel=1e-12)
+
+
+def test_select_synergy_number_random_runs():
+    import musyn
+    rng = np.random.default_rng(0)
+    W = rng.uniform(0, 1, (6, 2))
+    C = np.vstack([_cyclic(T=200, ncyc=6, seed=1), np.roll(_cyclic(T=200, ncyc=6, seed=2), 100)])
+    D = W @ C
+    res = musyn.select_synergy_number(D, k_range=range(1, 4), segmentation="random",
+                                      n_windows=3, n_runs=2, n_jobs=1, seed=0, return_full=True)
+    assert 1 <= res["k_opt"] <= 3
+    assert len(res["windows"]) == 3
+    assert abs(res["period"] - 200) <= 3

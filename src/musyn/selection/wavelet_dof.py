@@ -124,6 +124,7 @@ def compute_wavelet_dof(
     C_row: np.ndarray,
     wavelet: str = "db5",
     events: np.ndarray | None = None,
+    windows: list[tuple[int, int]] | None = None,
 ) -> float:
     """
     Compute effective DoF for one synergy activation row.
@@ -143,14 +144,29 @@ def compute_wavelet_dof(
         Segment-boundary sample indices (0-based). The i-th cycle is
         ``C_row[events[i] : events[i+1]]``. Provide at least 2 values.
         When omitted the whole row is treated as a single cycle.
+    windows : list of (start, stop), optional
+        Event-free alternative to ``events`` (see ``musyn.selection.segmentation``):
+        the DoF is computed in each window and rescaled to the row length,
+        N · Σ DoF_w / Σ L_w. Overrides ``events``.
 
     Returns
     -------
     n_dof : float
-        Sum of per-cycle effective DoF (>= 1).
+        Sum of per-cycle effective DoF, or its window estimate (>= 1).
     """
     _check_pywt()
     arr = np.asarray(C_row, dtype=float)
+
+    if windows is not None:
+        dof = length = 0.0
+        for a, b in windows:
+            seg = arr[a:b]
+            if len(seg) >= 4:
+                dof += _compute_dof_segment(seg, wavelet)
+                length += len(seg)
+        if length == 0:
+            raise ValueError("no window of at least 4 samples")
+        return max(1.0, len(arr) * dof / length)
 
     if events is None or len(events) < 2:
         return _compute_dof_segment(arr, wavelet)
@@ -168,6 +184,7 @@ def compute_total_dof(
     C: np.ndarray,
     wavelet: str = "db5",
     events: np.ndarray | None = None,
+    windows: list[tuple[int, int]] | None = None,
 ) -> float:
     """
     Sum effective DoF over all rows of the activation matrix C.
@@ -177,12 +194,14 @@ def compute_total_dof(
     C : np.ndarray, shape (k x N)
     wavelet : str
     events : 1D array-like of int, optional
+    windows : list of (start, stop), optional
+        See ``compute_wavelet_dof``.
 
     Returns
     -------
     total_dof : float
     """
     return sum(
-        compute_wavelet_dof(C[i], wavelet=wavelet, events=events)
+        compute_wavelet_dof(C[i], wavelet=wavelet, events=events, windows=windows)
         for i in range(C.shape[0])
     )
