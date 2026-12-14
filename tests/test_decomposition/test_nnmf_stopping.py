@@ -1,4 +1,4 @@
-"""NMF stopping rule (window test of NN_mat_fact_sparse.m, absolute, as MATLAB)."""
+"""NMF stopping rule of the sparse path (window test of NN_mat_fact_sparse.m, absolute)."""
 import numpy as np
 import pytest
 
@@ -14,7 +14,7 @@ def _data(scale=1.0):
 
 def test_stops_on_window_change():
     D = _data()
-    W, C, info = run_nnmf(D, 3, rng=1)
+    W, C, info = run_nnmf(D, 3, init="sparse", rng=1)
     assert info["converged"]
     e = info["error_history"]
     assert abs(e[-1 - 30] - e[-1]) < 1e-5
@@ -23,5 +23,5 @@ def test_stops_on_window_change():
 
 def test_tracked_error_is_exact():
     D = _data()
-    W, C, info = run_nnmf(D, 3, rng=1)
+    W, C, info = run_nnmf(D, 3, init="sparse", rng=1)
     assert info["final_error"] == pytest.approx(np.linalg.norm(D - W @ C), rel=1e-9)

@@ -27,9 +27,9 @@ def select_synergy_number(
     M_matrix: np.ndarray | list,
     k_range: range | list[int] | None = None,
     method: SelectionMethod = "min",
-    n_runs: int = 5,
+    n_runs: int = 10,
     wavelet: str = "db5",
-    init: InitStrategy = "sparse",
+    init: InitStrategy = "rand",
     events: np.ndarray | list | None = None,
     n_jobs: int = -1,
     return_full: bool = False,
@@ -68,11 +68,12 @@ def select_synergy_number(
         - ``'plateau'``: first k where DVAF <= 5%.
         - ``'surrogate'``: surrogate-data baseline comparison.
     n_runs : int
-        NMF restarts per k. Default 5.
+        NMF restarts per k. Default 10, as ``synergiesAICWavelet.m``.
     wavelet : str
         Wavelet for DoF estimation. Default 'db5' (Daubechies-5).
     init : InitStrategy
-        NMF initialization. Default 'sparse'.
+        NMF initialization. Default 'rand' (MATLAB ``nnmf`` as in
+        ``synergiesAICWavelet.m``; see ``run_nnmf``).
     events : 1D array-like of int, optional
         Segment-boundary sample indices (0-based) marking the start/end of
         each movement cycle or repetition, e.g. ``[0, 1200, 2400, 3600]``
