@@ -35,14 +35,18 @@ from __future__ import annotations
 import numpy as np
 from scipy.signal import argrelmin
 
+PERIODIC_MIN_PEAK = 0.5
+PERIODIC_MIN_AGREEMENT = 0.5
 
-def estimate_period(M: np.ndarray, max_fraction: float = 1 / 3) -> int:
+
+def periodicity(M: np.ndarray, max_fraction: float = 1 / 3, tol: float = 0.1) -> dict:
     """
-    Fundamental period (samples) of a cyclic envelope matrix.
+    Fundamental period of an envelope matrix and how clearly it is there.
 
-    For each row: first zero crossing of the autocorrelation, then the lag of
-    the largest autocorrelation after it, searched up to ``max_fraction`` of
-    the row length. The period is the median over rows.
+    For each row: first zero crossing of the normalised autocorrelation, then
+    the lag of its largest value after it, searched up to ``max_fraction`` of
+    the row length. A row with no zero crossing in that range has no period
+    and a peak of 0.
 
     Parameters
     ----------
@@ -50,17 +54,32 @@ def estimate_period(M: np.ndarray, max_fraction: float = 1 / 3) -> int:
     max_fraction : float
         Longest period searched, as a fraction of the signal length. Default
         1/3 (at least three cycles are needed to see the period).
+    tol : float
+        Relative distance from the median period within which a row agrees.
 
     Returns
     -------
-    period : int
-        Estimated period. Falls back to n_samples // 4 when no row shows a
-        periodic autocorrelation.
+    dict with
+        ``period`` : int, median period over rows (n_samples // 4 if no row
+        has one);
+        ``peak`` : float, median normalised autocorrelation at each row's
+        period, 0 to 1;
+        ``agreement`` : float, fraction of rows whose period is within
+        ``tol`` of the median;
+        ``periodic`` : bool, ``peak >= PERIODIC_MIN_PEAK`` and
+        ``agreement >= PERIODIC_MIN_AGREEMENT``.
+
+    Notes
+    -----
+    Thresholds from the 2021 datasets: cyclic data (simulations, ROME
+    pedalling) have peak 0.64-0.85 and agreement 1.0; the isometric DUBLIN
+    trials, which are not cyclic, have peak 0.13-0.35 and agreement
+    0.08-0.77, and there the period lands on multiples of the trial length.
     """
     M = np.atleast_2d(np.asarray(M, dtype=float))
     n = M.shape[1]
     lmax = int(n * max_fraction)
-    periods = []
+    periods, peaks = [], []
     for x in M:
         x = x - x.mean()
         f = np.fft.rfft(x, 2 * n)
@@ -70,9 +89,60 @@ def estimate_period(M: np.ndarray, max_fraction: float = 1 / 3) -> int:
         ac = ac / ac[0]
         zc = np.where(ac < 0)[0]
         if len(zc) == 0 or zc[0] >= lmax - 2:
+            periods.append(np.nan)
+            peaks.append(0.0)
             continue
-        periods.append(int(zc[0] + np.argmax(ac[zc[0]:lmax])))
-    return int(np.median(periods)) if periods else n // 4
+        i = int(zc[0] + np.argmax(ac[zc[0]:lmax]))
+        periods.append(i)
+        peaks.append(float(ac[i]))
+    P = np.array(periods, dtype=float)
+    if np.all(np.isnan(P)):
+        return {"period": n // 4, "peak": 0.0, "agreement": 0.0, "periodic": False}
+    T = float(np.nanmedian(P))
+    peak = float(np.median(peaks))
+    agreement = float(np.mean(np.abs(P / T - 1) < tol))
+    return {"period": int(T), "peak": peak, "agreement": agreement,
+            "periodic": peak >= PERIODIC_MIN_PEAK and agreement >= PERIODIC_MIN_AGREEMENT}
+
+
+def estimate_period(M: np.ndarray, max_fraction: float = 1 / 3) -> int:
+    """
+    Fundamental period (samples) of a cyclic envelope matrix: the ``period``
+    of ``periodicity``. Falls back to n_samples // 4 when no row shows a
+    periodic autocorrelation. Check ``periodicity(M)['periodic']`` before
+    trusting it on data that may not be cyclic.
+    """
+    return periodicity(M, max_fraction)["period"]
+
+
+def multiscale_windows(
+    n_samples: int,
+    rng=None,
+    coverage: float = 1.0,
+    min_length: int | None = None,
+    max_length: int | None = None,
+) -> list[tuple[int, int]]:
+    """
+    Random windows of random length, for signals with no fundamental period.
+
+    Lengths are log-uniform between ``min_length`` (default max(64, N/64))
+    and ``max_length`` (default N/4); starts are uniform. Windows are drawn
+    until their total length reaches ``coverage`` × N. Meant for
+    ``dof_fit='data'``: the DoF density of the rows of M changes by less than
+    5% for windows from 0.35 to 8 trial lengths (DUBLIN, ROME), so no period
+    is needed, and the spread of k over repeated draws is the statistic.
+    """
+    rng = np.random.default_rng(rng)
+    lo = int(min_length or max(64, n_samples // 64))
+    hi = int(max_length or max(lo, n_samples // 4))
+    lo, hi = min(lo, n_samples), min(hi, n_samples)
+    out, total = [], 0
+    while total < coverage * n_samples:
+        L = int(round(np.exp(rng.uniform(np.log(lo), np.log(hi))))) if hi > lo else lo
+        a = int(rng.integers(0, n_samples - L + 1))
+        out.append((a, a + L))
+        total += L
+    return out
 
 
 def random_windows(

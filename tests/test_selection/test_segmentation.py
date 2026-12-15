@@ -113,3 +113,42 @@ def test_pow2_windows_and_neff_and_bagging():
     k2 = musyn.select_synergy_number(W @ C, k_range=range(1, 4), dof_fit="data", n_runs=2, n_jobs=1,
                                      events=np.arange(0, 1201, 200), seed=0)
     assert 1 <= k2 <= 3
+
+
+def _aperiodic(n=2400, seed=0):
+    from scipy.signal import butter, filtfilt
+    rng = np.random.default_rng(seed)
+    b, a = butter(2, 0.02)
+    return np.abs(filtfilt(b, a, rng.standard_normal(n))) + 0.001
+
+
+def test_periodicity_separates_cyclic_and_aperiodic():
+    from musyn.selection.segmentation import periodicity
+    cyc = np.vstack([np.roll(_cyclic(T=300, seed=s), 40 * s) for s in range(4)])
+    ape = np.vstack([_aperiodic(seed=s) for s in range(4)])
+    pc, pa = periodicity(cyc), periodicity(ape)
+    assert pc["periodic"] and abs(pc["period"] - 300) <= 3 and pc["agreement"] == 1.0
+    assert not pa["periodic"]
+
+
+def test_multiscale_windows_cover_signal():
+    from musyn.selection.segmentation import multiscale_windows
+    w = multiscale_windows(5000, rng=0)
+    assert sum(b - a for a, b in w) >= 5000
+    for a, b in w:
+        assert 0 <= a < b <= 5000 and 78 <= b - a <= 1250
+
+
+def test_auto_segmentation_choices():
+    import musyn
+    W = np.random.default_rng(0).uniform(0, 1, (6, 2))
+    kw = dict(k_range=range(1, 4), n_runs=2, n_jobs=1, seed=0, return_full=True, n_bags=2)
+    cyc = W @ np.vstack([_cyclic(T=200, ncyc=6, seed=1), np.roll(_cyclic(T=200, ncyc=6, seed=2), 100)])
+    ape = W @ np.vstack([_aperiodic(1200, 1), _aperiodic(1200, 2)])
+    r = musyn.select_synergy_number(cyc, **kw)
+    assert r["segmentation"] == "random" and r["periodicity"]["periodic"] and abs(r["period"] - 200) <= 3
+    r = musyn.select_synergy_number(ape, **kw)
+    assert r["segmentation"] == "multiscale" and not r["periodicity"]["periodic"]
+    assert sum(r["k_counts"].values()) == 2
+    r = musyn.select_synergy_number(cyc, events=np.arange(0, 1201, 200), **kw)
+    assert r["segmentation"] == "events" and "periodicity" not in r

@@ -15,8 +15,9 @@ from musyn.decomposition.init_strategies import InitStrategy
 from musyn.selection.aic import aic_curve
 from musyn.selection.criteria import SelectionMethod, select_synergy_count
 from musyn.selection.segmentation import (
-    estimate_period,
+    multiscale_windows,
     n_windows_for_coverage,
+    periodicity,
     random_windows,
 )
 from musyn.utils.validation import check_emg_matrix
@@ -41,12 +42,12 @@ def select_synergy_number(
     seed=None,
     likelihood: str = "reference",
     sdn_c: float = 0.175,
-    segmentation: str = "events",
+    segmentation: str = "auto",
     n_windows: int | None = None,
     coverage: float | None = None,
     period: int | None = None,
-    window_placement: str = "independent",
-    snap_to_minima: bool = False,
+    window_placement: str | None = None,
+    snap_to_minima: bool | None = None,
     dof_fit: str | None = None,
     dof_k: list[int] | None = None,
     window_jitter: float = 0.2,
@@ -95,9 +96,10 @@ def select_synergy_number(
         Segment-boundary sample indices (0-based) marking the start/end of
         each movement cycle or repetition, e.g. ``[0, 1200, 2400, 3600]``
         for three cycles of 1200 samples each.
-        **Strongly recommended**: without events the wavelet DoF is computed
-        on the full signal rather than per-cycle, which underestimates the
-        penalty term and may suppress the ascending phase of the AIC curve.
+        Without events, ``segmentation='auto'`` (default) chooses random
+        windows of one period, or of random length when the signal has no
+        period; ``segmentation='events'`` with no events computes the DoF on
+        the full signal, which underestimates the penalty term.
         Unused (and never even computed) for 'vaf', 'r2', 'plateau', and
         'surrogate', which don't build an AIC curve at all -- see ``method``.
     n_jobs : int
@@ -115,13 +117,25 @@ def select_synergy_number(
         formula, whose result depends on the envelope amplitude scale.
     sdn_c : float
         Constant-CV coefficient c for ``likelihood='paper'``. Default 0.175.
-    segmentation : {'events', 'random'}
-        How the activations are cut for the wavelet DoF. 'events' (default)
-        uses ``events`` as in the reference code. 'random' needs no events:
-        the DoF is estimated on random windows of about one fundamental
-        period and rescaled to the signal length (see
-        ``musyn.selection.segmentation``). The same windows are used for
-        every k.
+    segmentation : {'auto', 'events', 'random', 'multiscale'}
+        How the activations are cut for the wavelet DoF.
+        'auto' (default) decides from the data:
+          - ``events`` given: 'events', as in the reference code;
+          - no events, and the envelopes have a clear fundamental period
+            (``periodicity``): 'random' with that period, stratified windows
+            snapped to minima and ``dof_fit='linear'``;
+          - no events and no clear period: 'multiscale' with
+            ``dof_fit='data'``.
+        Options left at their default follow that choice; options you set
+        are kept. The choice is in the result (``return_full=True``) as
+        ``segmentation`` and ``periodicity``.
+        'events' uses ``events`` (the whole signal as one segment if None).
+        'random' estimates the DoF on random windows of about one
+        fundamental period, rescaled to the signal length (see
+        ``musyn.selection.segmentation``). 'multiscale' uses random windows
+        of random length (``multiscale_windows``), for signals with no
+        period. With random windows the same windows are used for every k,
+        and ``n_bags`` draws give the statistics of the choice.
     n_windows : int, optional
         'random' only: number of windows K. Default: as many as the periods
         in the signal (``coverage=1``).
@@ -130,12 +144,13 @@ def select_synergy_number(
     period : int, optional
         'random' only: window length T0 in samples. Default: estimated from
         the autocorrelation of ``M_matrix`` (``estimate_period``).
-    window_placement : {'independent', 'stratified'}
-        'random' only: independent uniform starts (default) or evenly spaced
-        starts with one random offset (systematic sampling; lower variance).
-    snap_to_minima : bool
+    window_placement : {'independent', 'stratified'}, optional
+        'random' only: independent uniform starts or evenly spaced starts
+        with one random offset (systematic sampling; lower variance).
+        Default 'independent', 'stratified' when chosen by 'auto'.
+    snap_to_minima : bool, optional
         'random' only: start and end each window at local minima of the
-        summed envelope. Default False.
+        summed envelope. Default False, True when chosen by 'auto'.
     dof_fit : {None, 'linear'}
         None (default, reference code): the DoF of each k. 'linear': DoF(k)
         replaced by its least-squares line in k, which removes the per-k
@@ -202,25 +217,50 @@ def select_synergy_number(
     else:
         k_range = list(k_range)
 
+    per = None
+    if segmentation == "auto":
+        if events is not None or method not in _NEEDS_AIC_CURVE:
+            segmentation = "events"
+        else:
+            per = periodicity(M_matrix)
+            if period is not None or per["periodic"]:
+                segmentation = "random"
+                window_placement = window_placement or "stratified"
+                snap_to_minima = True if snap_to_minima is None else snap_to_minima
+                dof_fit = dof_fit or "linear"
+            else:
+                segmentation = "multiscale"
+                dof_fit = dof_fit or "data"
+    window_placement = window_placement or "independent"
+    snap_to_minima = bool(snap_to_minima)
+    info = {"segmentation": segmentation, **({"periodicity": per} if per is not None else {})}
+
     windows = None
-    if segmentation == "random":
-        if period is None:
-            period = estimate_period(M_matrix)
-        if n_windows is None:
-            n_windows = n_windows_for_coverage(M_matrix.shape[1], period,
-                                               1.0 if coverage is None else coverage)
+    if segmentation in ("random", "multiscale"):
         win_seeds = np.random.default_rng(seed).integers(0, 2**31, size=max(1, int(n_bags)))
-        bags = [random_windows(M_matrix.shape[1], period, n_windows, rng=int(ws),
-                               placement=window_placement, snap_to_minima=snap_to_minima,
-                               profile=M_matrix.sum(axis=0), jitter=window_jitter,
-                               pow2=pow2_length) for ws in win_seeds]
+        if segmentation == "random":
+            if period is None:
+                period = per["period"] if per is not None else periodicity(M_matrix)["period"]
+            if n_windows is None:
+                n_windows = n_windows_for_coverage(M_matrix.shape[1], period,
+                                                   1.0 if coverage is None else coverage)
+            bags = [random_windows(M_matrix.shape[1], period, n_windows, rng=int(ws),
+                                   placement=window_placement, snap_to_minima=snap_to_minima,
+                                   profile=M_matrix.sum(axis=0), jitter=window_jitter,
+                                   pow2=pow2_length) for ws in win_seeds]
+        else:
+            bags = [multiscale_windows(M_matrix.shape[1], rng=int(ws),
+                                       coverage=1.0 if coverage is None else coverage)
+                    for ws in win_seeds]
         windows = bags[0]
         if n_bags > 1 and method in _NEEDS_AIC_CURVE:
-            return _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init,
-                                     n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff,
-                                     period, return_full, method_kwargs)
+            out = _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init,
+                                    n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff,
+                                    period, return_full, method_kwargs)
+            return {**out, **info} if return_full else out
     elif segmentation != "events":
-        raise ValueError(f"segmentation must be 'events' or 'random', got {segmentation!r}")
+        raise ValueError("segmentation must be 'auto', 'events', 'random' or 'multiscale', "
+                         f"got {segmentation!r}")
 
     aic_values, solutions = aic_curve(
         M_matrix, k_range,
@@ -246,6 +286,7 @@ def select_synergy_number(
             "solutions": solutions,
             "method": method,
             **({"period": period, "windows": windows} if windows is not None else {}),
+            **info,
         }
     return k_opt
 

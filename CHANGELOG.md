@@ -14,8 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `n_windows_for_coverage`. `compute_wavelet_dof`, `compute_total_dof`,
   `compute_aic_for_k` and `aic_curve` accept `windows`; the DoF is estimated
   as N · Σ DoF_w / Σ L_w. `select_synergy_number(segmentation='random',
-  n_windows=…, coverage=…, period=…)`. The default stays
-  `segmentation='events'`, as in the reference code.
+  n_windows=…, coverage=…, period=…)`. With events, the
+  default (`segmentation='auto'`) uses them, as in the reference code.
 - `random_windows(placement='stratified')` (evenly spaced starts, one random
   offset) and `snap_to_minima=True` (boundaries at minima of the summed
   envelope, `snap_windows`); `select_synergy_number(window_placement=…,
@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   autocorrelation, `effective_sample_fraction`); `random_windows(pow2=True)`
   and `window_jitter`; `n_bags` (repeated window draws: `k_counts`,
   `akaike_weights`; 5 draws by default with `segmentation='random'`).
+- `segmentation='auto'` (new default of `select_synergy_number`): events
+  when given; without events, `periodicity` (period, autocorrelation peak,
+  agreement across muscles) decides between one-period random windows
+  (stratified, snapped to minima, `dof_fit='linear'`) and
+  `segmentation='multiscale'` (`multiscale_windows`: random windows of
+  log-uniform random length, `dof_fit='data'`) for signals with no period.
+  Options set by the caller are kept. The result reports `segmentation` and
+  `periodicity`.
 
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the
