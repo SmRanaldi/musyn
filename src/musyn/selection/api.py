@@ -45,6 +45,10 @@ def select_synergy_number(
     n_windows: int | None = None,
     coverage: float | None = None,
     period: int | None = None,
+    window_placement: str = "independent",
+    snap_to_minima: bool = False,
+    dof_fit: str | None = None,
+    dof_k: list[int] | None = None,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -122,6 +126,22 @@ def select_synergy_number(
     period : int, optional
         'random' only: window length T0 in samples. Default: estimated from
         the autocorrelation of ``M_matrix`` (``estimate_period``).
+    window_placement : {'independent', 'stratified'}
+        'random' only: independent uniform starts (default) or evenly spaced
+        starts with one random offset (systematic sampling; lower variance).
+    snap_to_minima : bool
+        'random' only: start and end each window at local minima of the
+        summed envelope. Default False.
+    dof_fit : {None, 'linear'}
+        None (default, reference code): the DoF of each k. 'linear': DoF(k)
+        replaced by its least-squares line in k, which removes the per-k
+        estimation noise that moves the AIC minimum (see
+        ``musyn.selection.aic.fit_dof_linear``). Works with either
+        segmentation.
+    dof_k : list of int, optional
+        With ``dof_fit='linear'``: the values of k at which the DoF is
+        computed (at least 2, in ``k_range``), e.g. ``k_range[::2]``. The
+        DoF is the expensive term, so this cuts the time of the curve.
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).
@@ -169,7 +189,9 @@ def select_synergy_number(
             n_windows = n_windows_for_coverage(M_matrix.shape[1], period,
                                                1.0 if coverage is None else coverage)
         win_seed = np.random.default_rng(seed).integers(0, 2**31)
-        windows = random_windows(M_matrix.shape[1], period, n_windows, rng=int(win_seed))
+        windows = random_windows(M_matrix.shape[1], period, n_windows, rng=int(win_seed),
+                                 placement=window_placement, snap_to_minima=snap_to_minima,
+                                 profile=M_matrix.sum(axis=0))
     elif segmentation != "events":
         raise ValueError(f"segmentation must be 'events' or 'random', got {segmentation!r}")
 
@@ -179,6 +201,7 @@ def select_synergy_number(
         events=events, n_jobs=n_jobs, rng=seed,
         compute_dof=method in _NEEDS_AIC_CURVE,
         likelihood=likelihood, sdn_c=sdn_c, windows=windows,
+        dof_fit=dof_fit, dof_k=dof_k,
     )
 
     k_opt = select_synergy_count(

@@ -59,3 +59,33 @@ def test_select_synergy_number_random_runs():
     assert 1 <= res["k_opt"] <= 3
     assert len(res["windows"]) == 3
     assert abs(res["period"] - 200) <= 3
+
+
+def test_stratified_windows_are_evenly_spaced():
+    w = random_windows(1000, 100, 5, rng=0, placement="stratified", jitter=0.0)
+    starts = np.array([a for a, _ in w])
+    assert np.allclose(np.diff(starts), 901 / 5, atol=1)
+
+
+def test_snap_to_minima_lands_on_cycle_boundaries():
+    x = _cyclic(T=250, ncyc=8)
+    w = random_windows(len(x), 250, 6, rng=3, snap_to_minima=True, profile=x)
+    for a, b in w:
+        # the gaps of the cyclic signal are its minima
+        assert x[a] < 0.1 and (b == len(x) or x[min(b, len(x) - 1)] < 0.1)
+
+
+def test_linear_dof_fit_and_subset():
+    from musyn.selection.aic import aic_curve, fit_dof_linear
+    assert np.allclose(fit_dof_linear([1, 3], [10, 30], [1, 2, 3, 4]), [10, 20, 30, 40])
+    rng = np.random.default_rng(0)
+    W = rng.uniform(0, 1, (6, 2))
+    C = np.vstack([_cyclic(T=200, ncyc=6, seed=1), np.roll(_cyclic(T=200, ncyc=6, seed=2), 100)])
+    D = W @ C
+    ev = np.arange(0, D.shape[1] + 1, 200)
+    full, _ = aic_curve(D, [1, 2, 3, 4], n_runs=2, n_jobs=1, rng=0, events=ev, dof_fit="linear")
+    sub, _ = aic_curve(D, [1, 2, 3, 4], n_runs=2, n_jobs=1, rng=0, events=ev, dof_fit="linear",
+                       dof_k=[1, 2, 3, 4])
+    assert np.allclose(full, sub)
+    with pytest.raises(ValueError):
+        aic_curve(D, [1, 2], n_runs=1, n_jobs=1, dof_k=[1, 2])

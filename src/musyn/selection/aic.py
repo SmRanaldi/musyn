@@ -155,6 +155,35 @@ def compute_aic_for_k(
     return L + 2.0 * k * n_muscles + 2.0 * total_dof, W, C
 
 
+def _fit_terms(M_matrix, k, n_runs, init, rng, need_dof, wavelet, events,
+               windows, likelihood, sdn_c):
+    """NMF for one k, then the likelihood and (if ``need_dof``) the DoF."""
+    W, C, _ = run_nnmf_multi(M_matrix, k, n_runs=n_runs, init=init, rng=rng)
+    L = compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
+                           sdn_c=sdn_c, events=events)
+    dof = (compute_total_dof(C, wavelet=wavelet, events=events, windows=windows)
+           if need_dof else np.nan)
+    return L, dof, W, C
+
+
+def fit_dof_linear(k_values, dof_values, k_range):
+    """
+    Least-squares line DoF(k) = a + b·k through the computed DoF values,
+    evaluated on ``k_range``.
+
+    The total DoF grows about linearly with k (each synergy adds an
+    activation of similar bandwidth; Bretherton et al. 1999), and the
+    deviations from the line are estimation noise that moves the AIC minimum.
+    Replacing DoF(k) with the line pools the estimate across k (as in the
+    early NSyn_Criteria code, ``ls_fit``, removed in Feb 2021).
+    """
+    k_values = np.asarray(k_values, float)
+    if len(k_values) < 2:
+        raise ValueError("the linear DoF fit needs DoF at >= 2 values of k")
+    b, a = np.polyfit(k_values, np.asarray(dof_values, float), 1)
+    return a + b * np.asarray(k_range, float)
+
+
 def aic_curve(
     M_matrix: np.ndarray,
     k_range: list[int],
@@ -168,6 +197,8 @@ def aic_curve(
     likelihood: Likelihood = "reference",
     sdn_c: float = 0.175,
     windows: list[tuple[int, int]] | None = None,
+    dof_fit: str | None = None,
+    dof_k: list[int] | None = None,
 ) -> tuple[np.ndarray | None, list[tuple[np.ndarray, np.ndarray]]]:
     """
     Compute AIC for each k in k_range (parallelised).
@@ -182,6 +213,14 @@ def aic_curve(
     events : 1D array-like of int, optional
     windows : list of (start, stop), optional
         Same windows for every k (see ``compute_aic_for_k``).
+    dof_fit : {None, 'linear'}
+        None (default): the DoF of each k, as in the reference code.
+        'linear': DoF(k) replaced by its least-squares line in k
+        (``fit_dof_linear``).
+    dof_k : list of int, optional
+        With ``dof_fit='linear'``, the values of k at which the DoF is
+        computed (at least 2, all in ``k_range``); the line gives the others.
+        Default: every k.
     n_jobs : int
     rng : seed
     compute_dof : bool
@@ -197,19 +236,40 @@ def aic_curve(
     solutions : list of (W; C) tuples
     """
     n_muscles = M_matrix.shape[0]
+    k_range = list(k_range)
     master_rng = np.random.default_rng(rng)
     seeds = master_rng.integers(0, 2 ** 31, size=len(k_range))
 
+    if dof_fit not in (None, "linear"):
+        raise ValueError(f"dof_fit must be None or 'linear', got {dof_fit!r}")
+    if dof_k is not None:
+        if dof_fit is None:
+            raise ValueError("dof_k needs dof_fit='linear'")
+        dof_k = sorted(set(int(k) for k in dof_k))
+        if not set(dof_k) <= set(k_range):
+            raise ValueError("every value of dof_k must be in k_range")
+    need = set(k_range if dof_k is None else dof_k)
+
+    if not compute_dof:
+        results = Parallel(n_jobs=n_jobs)(
+            delayed(run_nnmf_multi)(M_matrix, k, n_runs=n_runs, init=init, rng=int(seed))
+            for k, seed in zip(k_range, seeds)
+        )
+        return None, [(W, C) for W, C, _ in results]
+
     results = Parallel(n_jobs=n_jobs)(
-        delayed(compute_aic_for_k)(
-            M_matrix, k, n_muscles,
-            wavelet=wavelet, n_runs=n_runs, init=init,
-            events=events, rng=int(seed), compute_dof=compute_dof,
-            likelihood=likelihood, sdn_c=sdn_c, windows=windows,
+        delayed(_fit_terms)(
+            M_matrix, k, n_runs, init, int(seed), k in need, wavelet,
+            events, windows, likelihood, sdn_c,
         )
         for k, seed in zip(k_range, seeds)
     )
-
-    aic_values = np.array([r[0] for r in results]) if compute_dof else None
-    solutions = [(r[1], r[2]) for r in results]
+    L = np.array([r[0] for r in results])
+    dof = np.array([r[1] for r in results])
+    if dof_fit == "linear":
+        ks = np.array(k_range)
+        mask = np.isin(ks, sorted(need))
+        dof = fit_dof_linear(ks[mask], dof[mask], ks)
+    aic_values = L + 2.0 * np.array(k_range) * n_muscles + 2.0 * dof
+    solutions = [(r[2], r[3]) for r in results]
     return aic_values, solutions

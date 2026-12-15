@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as N · Σ DoF_w / Σ L_w. `select_synergy_number(segmentation='random',
   n_windows=…, coverage=…, period=…)`. The default stays
   `segmentation='events'`, as in the reference code.
+- `random_windows(placement='stratified')` (evenly spaced starts, one random
+  offset) and `snap_to_minima=True` (boundaries at minima of the summed
+  envelope, `snap_windows`); `select_synergy_number(window_placement=…,
+  snap_to_minima=…)`.
+- Linear DoF fit across k: `aic_curve(dof_fit='linear', dof_k=[…])`,
+  `fit_dof_linear`, `select_synergy_number(dof_fit=…, dof_k=…)`. With `dof_k`
+  the DoF is computed only at those k. Default `dof_fit=None` (reference code).
 
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the

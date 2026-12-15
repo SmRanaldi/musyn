@@ -19,10 +19,21 @@ needing the events:
   Ann Stat 22:2031).
 
 The period is estimated from the autocorrelation of the envelope.
+
+Two variance-reduction options (``random_windows``):
+
+- ``placement='stratified'``: systematic sampling with a random start
+  (Cochran 1977, Sampling Techniques, ch. 8): the K starts are evenly spaced
+  over the signal, shifted by one common random offset, so the windows fall
+  at different phases of the cycle instead of clustering;
+- ``snap_to_minima=True``: each window starts and ends at a local minimum of
+  the summed envelope, where the activity is low, as event boundaries usually
+  are; this limits the edge effects of the db5 transform at the cuts.
 """
 from __future__ import annotations
 
 import numpy as np
+from scipy.signal import argrelmin
 
 
 def estimate_period(M: np.ndarray, max_fraction: float = 1 / 3) -> int:
@@ -71,12 +82,18 @@ def random_windows(
     rng=None,
     jitter: float = 0.2,
     min_length: int = 16,
+    placement: str = "independent",
+    snap_to_minima: bool = False,
+    profile: np.ndarray | None = None,
 ) -> list[tuple[int, int]]:
     """
     Random windows of about one period.
 
-    Each window has length ``period * U[1 - jitter, 1 + jitter]`` and a start
-    drawn uniformly over the signal; windows may overlap.
+    Each window has length ``period * U[1 - jitter, 1 + jitter]``. With
+    ``placement='independent'`` each start is drawn uniformly over the signal
+    (windows may overlap); with ``'stratified'`` the starts are evenly spaced,
+    ``(u + j) / K`` of the free range for j = 0..K-1, with one offset
+    u ~ U[0, 1).
 
     Parameters
     ----------
@@ -91,6 +108,14 @@ def random_windows(
         Relative jitter of the window length. Default 0.2.
     min_length : int
         Shortest window. Default 16 samples.
+    placement : {'independent', 'stratified'}
+        How the starts are drawn (see above). Default 'independent'.
+    snap_to_minima : bool
+        Move each start to the nearest local minimum of ``profile`` and each
+        end to the minimum nearest to start + length (``snap_windows``).
+    profile : np.ndarray, shape (n_samples,), optional
+        Needed with ``snap_to_minima``: usually the sum of the envelopes over
+        muscles.
 
     Returns
     -------
@@ -99,13 +124,55 @@ def random_windows(
     """
     if n_windows < 1:
         raise ValueError("n_windows must be >= 1")
+    if placement not in ("independent", "stratified"):
+        raise ValueError(f"placement must be 'independent' or 'stratified', got {placement!r}")
     rng = np.random.default_rng(rng)
+    K = int(n_windows)
+    lengths = [int(min(max(round(period * rng.uniform(1 - jitter, 1 + jitter)), min_length),
+                       n_samples)) for _ in range(K)]
     out = []
-    for _ in range(int(n_windows)):
-        L = int(round(period * rng.uniform(1 - jitter, 1 + jitter)))
-        L = int(min(max(L, min_length), n_samples))
-        a = int(rng.integers(0, n_samples - L + 1))
-        out.append((a, a + L))
+    if placement == "independent":
+        for L in lengths:
+            a = int(rng.integers(0, n_samples - L + 1))
+            out.append((a, a + L))
+    else:
+        u = rng.uniform()
+        for j, L in enumerate(lengths):
+            a = int((u + j) / K * (n_samples - L + 1))
+            out.append((a, a + L))
+    if snap_to_minima:
+        if profile is None:
+            raise ValueError("snap_to_minima needs profile")
+        out = snap_windows(out, profile, period, min_length=min_length)
+    return out
+
+
+def snap_windows(
+    windows: list[tuple[int, int]],
+    profile: np.ndarray,
+    period: int,
+    min_length: int = 16,
+) -> list[tuple[int, int]]:
+    """
+    Move window boundaries to local minima of ``profile``.
+
+    Minima are taken with a neighbourhood of period/10 samples. The start goes
+    to the minimum nearest to it; the end to the minimum nearest to
+    start + original length among those at least half a period after the
+    start (the signal end when there is none). Windows are returned unchanged
+    when ``profile`` has fewer than two minima.
+    """
+    profile = np.asarray(profile, dtype=float)
+    n = len(profile)
+    mins = argrelmin(profile, order=max(1, int(period) // 10))[0]
+    if len(mins) < 2:
+        return list(windows)
+    out = []
+    for a0, b0 in windows:
+        a = int(mins[np.argmin(np.abs(mins - a0))])
+        cand = mins[mins >= a + max(min_length, int(period) // 2)]
+        b = int(cand[np.argmin(np.abs(cand - (a + (b0 - a0))))]) if len(cand) else n
+        out.append((a, b))
     return out
 
 
