@@ -5,7 +5,7 @@ Numba JIT > NumPy.
 
 Each backend applies the same IEEE operations in the same order, so all
 three return bit-identical results; the NumPy one is the reference
-description and is the code ``nnmf.py`` used before the kernels existed.
+description and is the code ``nnmf.py`` used before the kernels existed::
 
     mult_update_delta(X, num, den) -> (X_new, max|X_new - X|, max|X|)
         X_new = max(0, X * (num / (den + spacing(|num|))))      nnmf 'mult'

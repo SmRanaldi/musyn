@@ -28,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as n_jobs>1 (`musyn.utils.parallel`).
 
 ### Added
+- `musyn.select_synergy_number_legacy`: the 2021 criterion exactly as
+  published (event-based per-k DoF, whole signal without events, no windows,
+  no DoF fit, no bagging), with the original signature; bit-identical to
+  `select_synergy_number` on main before the event-free extensions.
+- Usage guide (`docs/user_guide/usage.md`); README, user guide, API pages
+  updated for segmentation, DoF fits, bagging, early stop, legacy criterion
+  and the compiled NMF kernel.
 - `select_synergy_number(early_stop=s)`: optional early stop of the AIC sweep
   after s consecutive increases (k computed in increasing order, s + 1 at a
   time; same NMF per k). Off by default (`None`): the full k_range, as in the

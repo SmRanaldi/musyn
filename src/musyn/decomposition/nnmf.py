@@ -116,9 +116,11 @@ def run_nnmf(
 
     Notes
     -----
-    ``stop='delta'`` follows ``nnmf`` ('mult'):
+    ``stop='delta'`` follows ``nnmf`` ('mult')::
+
       C ← max(0, C * (W^T D) / (W^T W C + spacing(W^T D)))
       W ← max(0, W * (D C^T) / (W C C^T + spacing(D C^T)))
+
     and, as ``nnmf`` does, rescales the result so that each row of C has unit
     L2 norm and sorts the synergies by decreasing ||W_i||².
     ``stop='window'`` follows ``NN_mat_fact_sparse.m`` with ε = machine eps.

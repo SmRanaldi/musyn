@@ -123,12 +123,14 @@ def select_synergy_number(
     segmentation : {'auto', 'events', 'random', 'multiscale'}
         How the activations are cut for the wavelet DoF.
         'auto' (default) decides from the data:
-          - ``events`` given: 'events', as in the reference code;
-          - no events, and the envelopes have a clear fundamental period
-            (``periodicity``): 'random' with that period, stratified windows
-            snapped to minima and ``dof_fit='linear'``;
-          - no events and no clear period: 'multiscale' with
-            ``dof_fit='data'``.
+
+        - ``events`` given: 'events', as in the reference code;
+        - no events, and the envelopes have a clear fundamental period
+          (``periodicity``): 'random' with that period, stratified windows
+          snapped to minima and ``dof_fit='linear'``;
+        - no events and no clear period: 'multiscale' with
+          ``dof_fit='data'``.
+
         Options left at their default follow that choice; options you set
         are kept. The choice is in the result (``return_full=True``) as
         ``segmentation`` and ``periodicity``.

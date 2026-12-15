@@ -19,8 +19,15 @@ and annotated examples. This README covers the same ground more tersely.
 | # | Algorithm | Paper | Performance |
 |---|-----------|-------|-------------|
 | 1 | Adaptive envelope extraction | Ranaldi et al. 2018 | Cython / Numba / NumPy |
-| 2 | NMF synergy extraction | Soomro et al. 2018 | BLAS-backed NumPy |
-| 3 | AIC synergy number selection | Ranaldi et al. 2021 | Parallel k-sweep |
+| 2 | NMF synergy extraction | Soomro et al. 2018 | BLAS + fused Cython / Numba / NumPy kernel |
+| 3 | AIC synergy number selection | Ranaldi et al. 2021 | Parallel (k, run) sweep, batched wavelet DoF |
+
+The synergy-number criterion works with or without cycle events: without
+them it segments the signal by itself (random windows of one period, or
+multiscale windows for non-cyclic tasks). The original event-based criterion
+of the 2021 paper is kept as `musyn.select_synergy_number_legacy`.
+
+**New users: start from the [usage guide](docs/user_guide/usage.md).**
 
 ## Installation
 
@@ -28,7 +35,7 @@ and annotated examples. This README covers the same ground more tersely.
 pip install musyn                  # core (envelope + NMF; AIC methods 'vaf'/'r2'/'plateau'/'surrogate')
 pip install musyn[wavelet]         # + PyWavelets, for AIC methods 'min'/'der'/'firstpeak'/'lastpeak' (default method='min')
 pip install musyn[ecg]             # + ECG removal (requires scikit-learn)
-pip install musyn[jit]             # + Numba JIT backend for envelope
+pip install musyn[jit]             # + Numba JIT backend (envelope, NMF kernel)
 pip install musyn[plot]            # + matplotlib for examples
 pip install musyn[all]             # everything + dev tools
 ```
@@ -38,9 +45,10 @@ above is an optional extra. Since `select_synergy_number`'s default
 `method='min'` needs a wavelet-based AIC curve, most users will want
 `musyn[wavelet]`.
 
-A C compiler is required to build the Cython extension (100–500× speedup on the
-adaptive envelope loop). If unavailable the package falls back to Numba JIT or
-NumPy automatically.
+A C compiler is required to build the Cython extensions (adaptive envelope loop,
+100–500×; NMF update kernel, ~4×). If unavailable, or if a compilation fails,
+the package installs without them and falls back to Numba JIT or NumPy, with
+the same results.
 
 ---
 
@@ -61,7 +69,9 @@ envelope_adaptive = musyn.extract_envelope(raw_emg.T, fs=2000.0)  # (M,N) → (M
 # --- Synergy number selection (Ranaldi 2021) ---
 # envelope for analysis: shape (n_muscles, n_samples)
 D = envelope.T                         # (n_muscles, n_samples)
-k = musyn.select_synergy_number(D, events=[0, 1200, 2400, 3600])
+k = musyn.select_synergy_number(D, events=[0, 1200, 2400, 3600])  # with cycle events
+k = musyn.select_synergy_number(D)                                 # without: automatic
+k = musyn.select_synergy_number_legacy(D, events=[0, 1200, 2400, 3600])  # 2021 criterion as published
 
 # --- Synergy extraction (Soomro 2018) ---
 W, C, info = musyn.extract_synergies(D, n_synergies=k)
@@ -144,12 +154,26 @@ Daubechies-5 wavelet-based effective degrees of freedom for synergy i.
 | `M_matrix` | array (M, N) | — | Envelope matrix |
 | `k_range` | range or list | `range(1, M+1)` | Synergy counts to evaluate |
 | `method` | str | `'min'` | Selection criterion (see table below) |
-| `events` | array-like of int | None | Segment-boundary indices (strongly recommended) |
+| `events` | array-like of int | None | Cycle-boundary indices; used whenever given |
+| `segmentation` | str | `'auto'` | `'events'`, `'random'`, `'multiscale'` or `'auto'` (events if given, else periodic → `'random'`, non-periodic → `'multiscale'`) |
+| `dof_fit` | str | None (`'auto'` sets it) | `None` per-k DoF; `'linear'` line in k; `'data'` slope from the rows of M |
+| `dof_k` | list of int | None | With `'linear'`: compute the DoF only at these k |
+| `n_bags` | int | 5 | Window draws on the same NMF (random/multiscale); `k_opt` = most frequent k |
+| `period`, `n_windows`, `coverage`, `window_placement`, `snap_to_minima`, `window_jitter`, `pow2_length` | | | Window options, see the docstring |
+| `likelihood` | str | `'reference'` | Noise model: `'reference'` (MATLAB code), `'paper'`, `'legacy'` |
+| `neff` | bool | False | Scale the likelihood by N_eff/N of the residuals |
+| `early_stop` | int | None (off) | Stop the k sweep after this many consecutive AIC increases |
 | `n_runs` | int | 10 | NMF restarts per k |
+| `init` | str | `'rand'` | NMF init: `'rand'` (MATLAB nnmf), `'sparse'`, `'nsvd'` |
 | `wavelet` | str | `'db5'` | Wavelet for DoF estimation |
-| `n_jobs` | int | -1 | Parallel jobs for k-sweep |
+| `n_jobs` | int | -1 | Parallel jobs; results do not depend on it |
 | `return_full` | bool | False | Return full result dict |
-| `seed` | int | None | Random seed |
+| `seed` | int | None | Random seed (NMF starts and windows) |
+
+`musyn.select_synergy_number_legacy` has the original signature (up to
+`sdn_c`) and gives the 2021 criterion exactly: per-k DoF on the `events`
+cycles (whole signal without events), no windows, no fit, no bagging. It is
+`select_synergy_number(..., segmentation='events', dof_fit=None, n_bags=1)`.
 
 #### Selection methods
 
@@ -165,7 +189,9 @@ Daubechies-5 wavelet-based effective degrees of freedom for synergy i.
 | `'surrogate'` | solutions | Surrogate-data baseline comparison (N_SURR) |
 
 When `return_full=True`, returns a dict with keys `k_opt`, `aic_values`,
-`k_range`, `solutions`, `method`.
+`k_range`, `solutions`, `method`, `segmentation`; with windows also `period`,
+`windows`, and with bagging `k_counts`, `aic_bags`, `akaike_weights`
+(`aic_values` is then the mean curve); with `early_stop` also `early_stop`.
 
 ---
 
@@ -273,10 +299,24 @@ qr      = musyn.quality_ratio(W, W_ref)  # Synergy quality ratio (0–1)
 
 The active backend is reported in the `info` dict returned by `extract_envelope`.
 
+### NMF and AIC
+
+- The element-wise part of the multiplicative updates runs in one fused
+  kernel (Cython > Numba > NumPy; `MUSYN_NMF_BACKEND` forces one); the
+  matrix products stay in BLAS. All backends give bit-identical results.
+- Wavelet DoF: all rows and equal-length segments are transformed together
+  (~13× per call), with the resampling filter cached.
+- Speed changes are checked against the tag `ref/pre-optimization` with
+  `benchmarks/reference.py` (all outputs bit-identical; 237 s → 27 s on the
+  benchmark set, see `benchmarks/README.md`).
+
 ### Parallelism
 
 - Multi-channel envelope: `joblib.Parallel(n_jobs=-1)` over channels.
-- AIC k-sweep: `joblib.Parallel(n_jobs=-1)` over synergy counts.
+- Synergy selection: every (k, NMF run) pair and the DoF of all k and window
+  draws in one `joblib` pool. Results do not depend on `n_jobs`; with
+  `n_jobs=1` BLAS runs on one thread, as in the workers.
+- The first parallel call of a session starts the workers (a few seconds).
 
 ---
 
@@ -296,15 +336,19 @@ src/musyn/
   decomposition/      Algorithm 2 — NMF synergy extraction
     init_strategies.py  RAND / NSVD / SPARSE initialisation
     updates.py          multiplicative update rules
-    nnmf.py             NMF loop + multi-run
+    _nmf_loop.pyx       fused update kernel (Cython)
+    _nmf_kernels.py     kernel dispatcher, Numba and NumPy versions
+    nnmf.py             NMF loop + multi-run (run plan, parallel-safe)
     api.py              extract_synergies()
 
   selection/          Algorithm 3 — AIC synergy number selection
     noise.py            noise estimation utilities (MAD + SDN)
     wavelet_dof.py      Daubechies-5 DWT effective DoF (PyWavelets)
-    aic.py              likelihood + AIC per k (parallel)
+    segmentation.py     periodicity, random / multiscale windows
+    aic.py              likelihood + AIC per k (parallel), DoF fits
     criteria.py         8 selection criteria
     api.py              select_synergy_number()
+    legacy.py           select_synergy_number_legacy() (2021 criterion)
 
   preprocessing/      sEMG signal conditioning
     filtering.py        condition_emg(), linear_envelope()
@@ -313,9 +357,10 @@ src/musyn/
 
   metrics/quality.py  QR, VAF, R², cosine_similarity
   io/                 load_csv / load_mat / load_npz / save_npz
-  utils/              validation, Numba support, type aliases
+  utils/              validation, Numba support, BLAS threading, type aliases
 
 tests/                pytest suite
+benchmarks/           reference outputs and speed check
 examples/             standalone scripts + synthetic sample data
 ```
 
@@ -336,6 +381,12 @@ pytest tests/
 # Run examples
 python examples/01_basic_envelope.py
 python examples/03_synergy_number_selection.py
+
+# Rebuild the C extensions in place (Windows: from PowerShell, MSVC needed)
+python setup.py build_ext --inplace
+
+# Check that a speed change leaves every result unchanged (see benchmarks/README.md)
+python benchmarks/reference.py check
 ```
 
 ---

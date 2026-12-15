@@ -17,6 +17,17 @@ The building blocks behind {func}`musyn.extract_synergies`. See
    :members:
 ```
 
+## Fused update kernels
+
+The element-wise steps of the multiplicative updates, with the Cython >
+Numba > NumPy backend pattern (bit-identical results).
+`MUSYN_NMF_BACKEND=cython|numba|numpy` forces a backend.
+
+```{eval-rst}
+.. automodule:: musyn.decomposition._nmf_kernels
+   :members: mult_update_delta, mult_update_window, available_backends, set_backend
+```
+
 ## NMF loop and multi-run
 
 ```{eval-rst}

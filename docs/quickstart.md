@@ -46,9 +46,12 @@ does rectification + low-pass filtering instead.
 k = musyn.select_synergy_number(envelope, events=[0, 5000, 10000, 15000, 20000])
 ```
 
-`events` marks segment boundaries (e.g. movement-cycle onsets/offsets) and
-is **strongly recommended** — see {doc}`user_guide/selection` for why it
-matters and how to pick a `method`.
+`events` marks cycle boundaries (e.g. movement-cycle onsets) and is used
+whenever you pass it. Without events, `select_synergy_number(envelope)`
+segments the signal by itself (`segmentation='auto'`). To reproduce the
+criterion exactly as published in 2021, use
+{func}`musyn.select_synergy_number_legacy`. See {doc}`user_guide/usage` for a
+complete walkthrough and {doc}`user_guide/selection` for the method.
 
 ## 4. Extract synergies
 
