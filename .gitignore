@@ -91,3 +91,4 @@ docs/_build/
 benchmarks/reference/
 # Cython-generated C sources
 src/musyn/decomposition/_nmf_loop.c
+*.old-locked
