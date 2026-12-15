@@ -52,7 +52,7 @@ def select_synergy_number(
     window_jitter: float = 0.2,
     pow2_length: bool = False,
     neff: bool = False,
-    n_bags: int = 1,
+    n_bags: int = 5,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -161,7 +161,8 @@ def select_synergy_number(
         NMF solutions. The result (``return_full=True``) then also has
         ``k_counts`` (how often each k is chosen) and ``akaike_weights``
         (exp(-ΔAIC/2), normalised, on the mean AIC curve); ``k_opt`` is the
-        most frequent k. Default 1.
+        most frequent k. Default 5; 1 gives a single draw. Ignored with
+        segmentation='events'.
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).

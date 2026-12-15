@@ -57,8 +57,12 @@ def test_select_synergy_number_random_runs():
     res = musyn.select_synergy_number(D, k_range=range(1, 4), segmentation="random",
                                       n_windows=3, n_runs=2, n_jobs=1, seed=0, return_full=True)
     assert 1 <= res["k_opt"] <= 3
-    assert len(res["windows"]) == 3
+    assert len(res["windows"]) == 5 and all(len(w) == 3 for w in res["windows"])
+    assert sum(res["k_counts"].values()) == 5
     assert abs(res["period"] - 200) <= 3
+    one = musyn.select_synergy_number(D, k_range=range(1, 4), segmentation="random", n_bags=1,
+                                      n_windows=3, n_runs=2, n_jobs=1, seed=0, return_full=True)
+    assert len(one["windows"]) == 3 and "k_counts" not in one
 
 
 def test_stratified_windows_are_evenly_spaced():

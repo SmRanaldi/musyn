@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `neff=True` (likelihood scaled by the residuals' N_eff/N from the
   autocorrelation, `effective_sample_fraction`); `random_windows(pow2=True)`
   and `window_jitter`; `n_bags` (repeated window draws: `k_counts`,
-  `akaike_weights`).
+  `akaike_weights`; 5 draws by default with `segmentation='random'`).
 
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the
