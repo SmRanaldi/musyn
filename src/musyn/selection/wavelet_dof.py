@@ -31,7 +31,7 @@ IEEE Trans Neural Syst Rehabil Eng.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from math import gcd
 
 import numpy as np
@@ -64,7 +64,7 @@ def _output_len(len_h: int, in_len: int, up: int, down: int) -> int:
     return need
 
 
-@lru_cache(maxsize=None)
+@cache
 def _poly_filter(up: int, down: int, n_in: int):
     """Zero-padded FIR of ``resample_poly(..., window=('kaiser', 5.0))``.
 

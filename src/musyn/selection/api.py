@@ -20,6 +20,7 @@ from musyn.selection.segmentation import (
     periodicity,
     random_windows,
 )
+from musyn.utils.parallel import single_blas_thread_when_sequential
 from musyn.utils.validation import check_emg_matrix
 
 # Methods that select from an AIC curve (and therefore need the expensive,
@@ -29,6 +30,7 @@ from musyn.utils.validation import check_emg_matrix
 _NEEDS_AIC_CURVE: frozenset[str] = frozenset({"min", "der", "firstpeak", "lastpeak"})
 
 
+@single_blas_thread_when_sequential
 def select_synergy_number(
     M_matrix: np.ndarray | list,
     k_range: range | list[int] | None = None,
@@ -54,6 +56,7 @@ def select_synergy_number(
     pow2_length: bool = False,
     neff: bool = False,
     n_bags: int = 5,
+    early_stop: int | None = None,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -178,6 +181,15 @@ def select_synergy_number(
         (exp(-ΔAIC/2), normalised, on the mean AIC curve); ``k_opt`` is the
         most frequent k. Default 5; 1 gives a single draw. Ignored with
         segmentation='events'.
+    early_stop : int, optional
+        Off by default (None): the whole ``k_range`` is computed, as in the
+        reference code. With an integer s >= 1 the k are computed in
+        increasing order, s + 1 at a time, and the sweep stops once the last
+        s AIC values each rose over the previous one (on every bag's curve
+        when bagging); the selection is then made on the k computed. The
+        NMF of every computed k is the same as without early stopping. Only
+        for the AIC-curve methods. ``return_full`` adds ``early_stop``
+        (``increases``, ``k_max``, ``stopped``).
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).
@@ -253,14 +265,23 @@ def select_synergy_number(
                                        coverage=1.0 if coverage is None else coverage)
                     for ws in win_seeds]
         windows = bags[0]
-        if n_bags > 1 and method in _NEEDS_AIC_CURVE:
-            out = _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init,
-                                    n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff,
-                                    period, return_full, method_kwargs)
-            return {**out, **info} if return_full else out
     elif segmentation != "events":
         raise ValueError("segmentation must be 'auto', 'events', 'random' or 'multiscale', "
                          f"got {segmentation!r}")
+    bagged = windows is not None and n_bags > 1 and method in _NEEDS_AIC_CURVE
+
+    if early_stop is not None:
+        out = _early_stopped(
+            M_matrix, k_range, int(early_stop), bags if bagged else None, windows, method,
+            n_runs, wavelet, init, events, n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k,
+            neff, period, method_kwargs)
+        return {**out, **info} if return_full else out["k_opt"]
+
+    if bagged:
+        out = _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init,
+                                n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff,
+                                period, return_full, method_kwargs)
+        return {**out, **info} if return_full else out
 
     aic_values, solutions = aic_curve(
         M_matrix, k_range,
@@ -291,15 +312,65 @@ def select_synergy_number(
     return k_opt
 
 
+def _rising_tail(curve, s):
+    """True when the last ``s`` values of ``curve`` each exceed the previous one."""
+    c = np.asarray(curve, float)
+    return len(c) > s and bool(np.all(np.diff(c[-(s + 1):]) > 0))
+
+
+def _early_stopped(M_matrix, k_range, s, bags, windows, method, n_runs, wavelet, init,
+                   events, n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff, period,
+                   method_kwargs):
+    """AIC sweep over increasing k, stopped after ``s`` consecutive increases."""
+    from musyn.selection.aic import nmf_solutions
+
+    if s < 1:
+        raise ValueError(f"early_stop must be an integer >= 1, got {s}")
+    if method not in _NEEDS_AIC_CURVE:
+        raise ValueError(f"early_stop needs an AIC-curve method, got {method!r}")
+    # the per-k seeds of aic_curve on the whole k_range: same NMF as without stopping
+    seeds = np.random.default_rng(seed).integers(0, 2 ** 31, size=len(k_range))
+    sols, end = [], 0
+    while True:
+        new_end = min(len(k_range), end + s + 1)
+        sols += nmf_solutions(M_matrix, k_range[end:new_end], seeds[end:new_end], n_runs,
+                              init, n_jobs)
+        end = new_end
+        ks = k_range[:end]
+        dk = None if dof_k is None else [k for k in dof_k if k in ks]
+        if dk is not None and len(dk) < 2 and end < len(k_range):
+            continue
+        if bags is not None:
+            out = _bagged_selection(M_matrix, ks, bags, method, n_runs, wavelet, init,
+                                    n_jobs, seed, likelihood, sdn_c, dof_fit, dk, neff,
+                                    period, True, method_kwargs, solutions=sols)
+            curves = out["aic_bags"]
+        else:
+            aic_values, _ = aic_curve(
+                M_matrix, ks, wavelet=wavelet, n_runs=n_runs, init=init, events=events,
+                n_jobs=n_jobs, likelihood=likelihood, sdn_c=sdn_c, windows=windows,
+                dof_fit=dof_fit, dof_k=dk, neff=neff, solutions=sols)
+            k_opt = select_synergy_count(aic_values, ks, method, M_matrix=M_matrix,
+                                         solutions=sols, **method_kwargs)
+            out = {"k_opt": k_opt, "aic_values": aic_values, "k_range": list(ks),
+                   "solutions": list(sols), "method": method,
+                   **({"period": period, "windows": windows} if windows is not None else {})}
+            curves = [aic_values]
+        if end == len(k_range) or all(_rising_tail(c, s) for c in curves):
+            break
+    out["early_stop"] = {"increases": s, "k_max": ks[-1], "stopped": end < len(k_range)}
+    return out
+
+
 def _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init, n_jobs,
                       seed, likelihood, sdn_c, dof_fit, dof_k, neff, period,
-                      return_full, method_kwargs):
+                      return_full, method_kwargs, solutions=None):
     """One NMF per k, then the AIC curve and the chosen k for every window draw."""
     from musyn.selection.aic import compute_likelihood, fit_dof_linear
     from musyn.selection.wavelet_dof import row_dofs_batch
 
     _, solutions = aic_curve(M_matrix, k_range, wavelet=wavelet, n_runs=n_runs, init=init,
-                             n_jobs=n_jobs, rng=seed, compute_dof=False)
+                             n_jobs=n_jobs, rng=seed, compute_dof=False, solutions=solutions)
     n_muscles = M_matrix.shape[0]
     ks = np.array(k_range)
     L = np.array([compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,

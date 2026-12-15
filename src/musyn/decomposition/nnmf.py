@@ -28,6 +28,7 @@ import numpy as np
 from musyn.decomposition._nmf_kernels import mult_update_delta, mult_update_window
 from musyn.decomposition.init_strategies import InitStrategy, get_init
 from musyn.decomposition.updates import reconstruction_error
+from musyn.utils.parallel import single_blas_thread_when_sequential
 
 StopRule = Literal["delta", "window"]
 
@@ -235,6 +236,7 @@ def nnmf_pick_best(results, n_runs):
     return best_W, best_C, best_info
 
 
+@single_blas_thread_when_sequential
 def run_nnmf_multi(
     D: np.ndarray,
     n_synergies: int,

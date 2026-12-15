@@ -42,6 +42,7 @@ from musyn.decomposition.nnmf import (
 )
 from musyn.selection.noise import paper_sdn_variance, reference_sdn_variance
 from musyn.selection.wavelet_dof import compute_total_dof, total_dofs
+from musyn.utils.parallel import single_blas_thread_when_sequential
 
 Likelihood = Literal["reference", "paper", "legacy"]
 
@@ -213,6 +214,7 @@ def fit_dof_linear(k_values, dof_values, k_range):
     return a + b * np.asarray(k_range, float)
 
 
+@single_blas_thread_when_sequential
 def nmf_solutions(M_matrix, k_range, seeds, n_runs=10, init="rand", n_jobs=-1):
     """
     Best NMF (W, C) of ``run_nnmf_multi(M_matrix, k, n_runs, init, rng=seed)``
@@ -241,6 +243,7 @@ def nmf_solutions(M_matrix, k_range, seeds, n_runs=10, init="rand", n_jobs=-1):
     return out
 
 
+@single_blas_thread_when_sequential
 def aic_curve(
     M_matrix: np.ndarray,
     k_range: list[int],
@@ -257,6 +260,7 @@ def aic_curve(
     dof_fit: str | None = None,
     dof_k: list[int] | None = None,
     neff: bool = False,
+    solutions: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> tuple[np.ndarray | None, list[tuple[np.ndarray, np.ndarray]]]:
     """
     Compute AIC for each k in k_range (parallelised).
@@ -292,6 +296,10 @@ def aic_curve(
         the NMF solutions are computed. Use when the caller's selection
         method doesn't consume an AIC curve.
 
+    solutions : list of (W, C), optional
+        NMF solutions already computed for ``k_range`` (e.g. by
+        ``nmf_solutions``); the NMF step is then skipped.
+
     Returns
     -------
     aic_values : np.ndarray, shape (len(k_range),), or None
@@ -315,7 +323,10 @@ def aic_curve(
     if dof_fit == "data":
         need = set()
 
-    solutions = nmf_solutions(M_matrix, k_range, seeds, n_runs, init, n_jobs)
+    if solutions is None:
+        solutions = nmf_solutions(M_matrix, k_range, seeds, n_runs, init, n_jobs)
+    elif len(solutions) != len(k_range):
+        raise ValueError("solutions must have one (W, C) per k of k_range")
     if not compute_dof:
         return None, solutions
 

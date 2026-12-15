@@ -40,7 +40,6 @@ def _window_numpy(X, num, den, eps):
 
 
 if NUMBA_AVAILABLE:
-    import math
 
     # np.spacing of a double with biased exponent E: 2^(E-1075), floored at
     # 2^-1074 (E = 0, subnormals); nan for inf/nan (E = 2047). Indexed by E.

@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all window draws computed in parallel; reductions keep the original order.
 - Numba and `scipy.stats` imported only when needed (faster worker start-up).
 - `setup.py` skips an extension that fails to compile instead of failing.
+- With `n_jobs=1`, BLAS runs on one thread (threadpoolctl), as in the joblib
+  workers: faster on these small matrices, and n_jobs=1 gives the same bits
+  as n_jobs>1 (`musyn.utils.parallel`).
+
+### Added
+- `select_synergy_number(early_stop=s)`: optional early stop of the AIC sweep
+  after s consecutive increases (k computed in increasing order, s + 1 at a
+  time; same NMF per k). Off by default (`None`): the full k_range, as in the
+  reference code.
 
 ### Added
 - Event-free segmentation for the wavelet DoF (`musyn.selection.segmentation`):
