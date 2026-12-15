@@ -41,6 +41,31 @@ from musyn.selection.wavelet_dof import compute_total_dof
 Likelihood = Literal["reference", "paper", "legacy"]
 
 
+def effective_sample_fraction(x: np.ndarray) -> np.ndarray:
+    """
+    N_eff / N of each row of ``x`` from its autocorrelation.
+
+    N_eff = N / (1 + 2 Σ_{τ=1}^{τ0} (1 - τ/N) ρ(τ)), summed up to the first
+    zero crossing τ0 of the autocorrelation ρ (Bretherton et al. 1999,
+    Eq. 31; Trenberth 1984). Returned clipped to [1/N, 1].
+    """
+    x = np.atleast_2d(np.asarray(x, dtype=float))
+    n = x.shape[1]
+    out = np.ones(x.shape[0])
+    for i, row in enumerate(x):
+        row = row - row.mean()
+        f = np.fft.rfft(row, 2 * n)
+        ac = np.fft.irfft(f * np.conj(f))[:n]
+        if ac[0] <= 0:
+            continue
+        ac = ac / ac[0]
+        zc = np.where(ac <= 0)[0]
+        t0 = int(zc[0]) if len(zc) else n
+        tau = np.arange(1, t0)
+        out[i] = 1.0 / (1.0 + 2.0 * np.sum((1 - tau / n) * ac[1:t0]))
+    return np.clip(out, 1.0 / n, 1.0)
+
+
 def compute_likelihood(
     M: np.ndarray,
     rec: np.ndarray,
@@ -49,6 +74,7 @@ def compute_likelihood(
     likelihood: Likelihood = "reference",
     sdn_c: float = 0.175,
     events: np.ndarray | None = None,
+    neff: bool = False,
 ) -> float:
     """
     Noise-normalised squared reconstruction error, -2·log L up to a constant.
@@ -67,6 +93,12 @@ def compute_likelihood(
         Constant-CV coefficient c for ``'paper'`` (paper: 0.1-0.25).
     events : 1D array-like of int, optional
         Cycle boundaries, used by ``'paper'`` to estimate f_peak.
+    neff : bool
+        If True, each muscle's residual sum is scaled by N_eff/N of its
+        residual (``effective_sample_fraction``): autocorrelated residual
+        samples are not independent observations, which is the same argument
+        the wavelet DoF applies to the activations. Default False
+        (reference code).
 
     Returns
     -------
@@ -90,7 +122,10 @@ def compute_likelihood(
     else:
         raise ValueError(f"unknown likelihood {likelihood!r}")
     sigma2 = np.maximum(sigma2, np.finfo(float).tiny)
-    return float(np.sum((rec - M) ** 2 / sigma2))
+    terms = (rec - M) ** 2 / sigma2
+    if neff:
+        terms = terms * effective_sample_fraction(rec - M)[:, None]
+    return float(np.sum(terms))
 
 
 def compute_aic_for_k(
@@ -156,11 +191,11 @@ def compute_aic_for_k(
 
 
 def _fit_terms(M_matrix, k, n_runs, init, rng, need_dof, wavelet, events,
-               windows, likelihood, sdn_c):
+               windows, likelihood, sdn_c, neff=False):
     """NMF for one k, then the likelihood and (if ``need_dof``) the DoF."""
     W, C, _ = run_nnmf_multi(M_matrix, k, n_runs=n_runs, init=init, rng=rng)
     L = compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
-                           sdn_c=sdn_c, events=events)
+                           sdn_c=sdn_c, events=events, neff=neff)
     dof = (compute_total_dof(C, wavelet=wavelet, events=events, windows=windows)
            if need_dof else np.nan)
     return L, dof, W, C
@@ -199,6 +234,7 @@ def aic_curve(
     windows: list[tuple[int, int]] | None = None,
     dof_fit: str | None = None,
     dof_k: list[int] | None = None,
+    neff: bool = False,
 ) -> tuple[np.ndarray | None, list[tuple[np.ndarray, np.ndarray]]]:
     """
     Compute AIC for each k in k_range (parallelised).
@@ -213,10 +249,15 @@ def aic_curve(
     events : 1D array-like of int, optional
     windows : list of (start, stop), optional
         Same windows for every k (see ``compute_aic_for_k``).
-    dof_fit : {None, 'linear'}
+    dof_fit : {None, 'linear', 'data'}
         None (default): the DoF of each k, as in the reference code.
         'linear': DoF(k) replaced by its least-squares line in k
-        (``fit_dof_linear``).
+        (``fit_dof_linear``). 'data': DoF(k) = k·b, with b the mean DoF of
+        the rows of ``M_matrix`` (same segmentation): the penalty becomes
+        2k(N_M + b) and no DoF of the activations is computed.
+    neff : bool
+        Scale the likelihood by the effective sample fraction of the
+        residuals (see ``compute_likelihood``). Default False.
     dof_k : list of int, optional
         With ``dof_fit='linear'``, the values of k at which the DoF is
         computed (at least 2, all in ``k_range``); the line gives the others.
@@ -240,8 +281,8 @@ def aic_curve(
     master_rng = np.random.default_rng(rng)
     seeds = master_rng.integers(0, 2 ** 31, size=len(k_range))
 
-    if dof_fit not in (None, "linear"):
-        raise ValueError(f"dof_fit must be None or 'linear', got {dof_fit!r}")
+    if dof_fit not in (None, "linear", "data"):
+        raise ValueError(f"dof_fit must be None, 'linear' or 'data', got {dof_fit!r}")
     if dof_k is not None:
         if dof_fit is None:
             raise ValueError("dof_k needs dof_fit='linear'")
@@ -249,6 +290,8 @@ def aic_curve(
         if not set(dof_k) <= set(k_range):
             raise ValueError("every value of dof_k must be in k_range")
     need = set(k_range if dof_k is None else dof_k)
+    if dof_fit == "data":
+        need = set()
 
     if not compute_dof:
         results = Parallel(n_jobs=n_jobs)(
@@ -260,13 +303,17 @@ def aic_curve(
     results = Parallel(n_jobs=n_jobs)(
         delayed(_fit_terms)(
             M_matrix, k, n_runs, init, int(seed), k in need, wavelet,
-            events, windows, likelihood, sdn_c,
+            events, windows, likelihood, sdn_c, neff,
         )
         for k, seed in zip(k_range, seeds)
     )
     L = np.array([r[0] for r in results])
     dof = np.array([r[1] for r in results])
-    if dof_fit == "linear":
+    if dof_fit == "data":
+        b = compute_total_dof(M_matrix, wavelet=wavelet, events=events,
+                              windows=windows) / n_muscles
+        dof = b * np.array(k_range, float)
+    elif dof_fit == "linear":
         ks = np.array(k_range)
         mask = np.isin(ks, sorted(need))
         dof = fit_dof_linear(ks[mask], dof[mask], ks)

@@ -85,6 +85,7 @@ def random_windows(
     placement: str = "independent",
     snap_to_minima: bool = False,
     profile: np.ndarray | None = None,
+    pow2: bool = False,
 ) -> list[tuple[int, int]]:
     """
     Random windows of about one period.
@@ -116,6 +117,12 @@ def random_windows(
     profile : np.ndarray, shape (n_samples,), optional
         Needed with ``snap_to_minima``: usually the sum of the envelopes over
         muscles.
+    pow2 : bool
+        Use the power of 2 nearest to ``period`` as the length of every
+        window, with no jitter. The wavelet DoF uses floor(log2 L) levels, so
+        windows of one fixed power-of-2 length all get the same
+        decomposition depth. ``jitter=0`` alone gives fixed-length windows of
+        exactly ``period`` samples.
 
     Returns
     -------
@@ -128,6 +135,8 @@ def random_windows(
         raise ValueError(f"placement must be 'independent' or 'stratified', got {placement!r}")
     rng = np.random.default_rng(rng)
     K = int(n_windows)
+    if pow2:
+        period, jitter = int(2 ** round(np.log2(period))), 0.0
     lengths = [int(min(max(round(period * rng.uniform(1 - jitter, 1 + jitter)), min_length),
                        n_samples)) for _ in range(K)]
     out = []

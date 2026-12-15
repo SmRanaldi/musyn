@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Linear DoF fit across k: `aic_curve(dof_fit='linear', dof_k=[…])`,
   `fit_dof_linear`, `select_synergy_number(dof_fit=…, dof_k=…)`. With `dof_k`
   the DoF is computed only at those k. Default `dof_fit=None` (reference code).
+- `dof_fit='data'` (slope b from the DoF of the rows of M, penalty 2k(N_M + b));
+  `neff=True` (likelihood scaled by the residuals' N_eff/N from the
+  autocorrelation, `effective_sample_fraction`); `random_windows(pow2=True)`
+  and `window_jitter`; `n_bags` (repeated window draws: `k_counts`,
+  `akaike_weights`).
 
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the

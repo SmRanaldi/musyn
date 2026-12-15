@@ -49,6 +49,10 @@ def select_synergy_number(
     snap_to_minima: bool = False,
     dof_fit: str | None = None,
     dof_k: list[int] | None = None,
+    window_jitter: float = 0.2,
+    pow2_length: bool = False,
+    neff: bool = False,
+    n_bags: int = 1,
     **method_kwargs,
 ) -> int | dict:
     """
@@ -142,6 +146,22 @@ def select_synergy_number(
         With ``dof_fit='linear'``: the values of k at which the DoF is
         computed (at least 2, in ``k_range``), e.g. ``k_range[::2]``. The
         DoF is the expensive term, so this cuts the time of the curve.
+        ``dof_fit='data'`` instead takes the slope from the DoF of the rows
+        of ``M_matrix`` and computes no DoF of the activations.
+    window_jitter : float
+        'random' only: relative jitter of the window length. Default 0.2;
+        0 gives windows of exactly one period.
+    pow2_length : bool
+        'random' only: windows of the power of 2 nearest to the period.
+    neff : bool
+        Scale the likelihood by the effective sample fraction of the
+        residuals (autocorrelation), see ``compute_likelihood``.
+    n_bags : int
+        'random' only: repeat the window draw ``n_bags`` times on the same
+        NMF solutions. The result (``return_full=True``) then also has
+        ``k_counts`` (how often each k is chosen) and ``akaike_weights``
+        (exp(-ΔAIC/2), normalised, on the mean AIC curve); ``k_opt`` is the
+        most frequent k. Default 1.
     **method_kwargs
         Extra keyword arguments forwarded to the selection criterion
         (e.g., ``vaf_threshold=0.95`` for 'vaf' method).
@@ -188,10 +208,16 @@ def select_synergy_number(
         if n_windows is None:
             n_windows = n_windows_for_coverage(M_matrix.shape[1], period,
                                                1.0 if coverage is None else coverage)
-        win_seed = np.random.default_rng(seed).integers(0, 2**31)
-        windows = random_windows(M_matrix.shape[1], period, n_windows, rng=int(win_seed),
-                                 placement=window_placement, snap_to_minima=snap_to_minima,
-                                 profile=M_matrix.sum(axis=0))
+        win_seeds = np.random.default_rng(seed).integers(0, 2**31, size=max(1, int(n_bags)))
+        bags = [random_windows(M_matrix.shape[1], period, n_windows, rng=int(ws),
+                               placement=window_placement, snap_to_minima=snap_to_minima,
+                               profile=M_matrix.sum(axis=0), jitter=window_jitter,
+                               pow2=pow2_length) for ws in win_seeds]
+        windows = bags[0]
+        if n_bags > 1 and method in _NEEDS_AIC_CURVE:
+            return _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init,
+                                     n_jobs, seed, likelihood, sdn_c, dof_fit, dof_k, neff,
+                                     period, return_full, method_kwargs)
     elif segmentation != "events":
         raise ValueError(f"segmentation must be 'events' or 'random', got {segmentation!r}")
 
@@ -201,7 +227,7 @@ def select_synergy_number(
         events=events, n_jobs=n_jobs, rng=seed,
         compute_dof=method in _NEEDS_AIC_CURVE,
         likelihood=likelihood, sdn_c=sdn_c, windows=windows,
-        dof_fit=dof_fit, dof_k=dof_k,
+        dof_fit=dof_fit, dof_k=dof_k, neff=neff,
     )
 
     k_opt = select_synergy_count(
@@ -221,3 +247,42 @@ def select_synergy_number(
             **({"period": period, "windows": windows} if windows is not None else {}),
         }
     return k_opt
+
+
+def _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init, n_jobs,
+                      seed, likelihood, sdn_c, dof_fit, dof_k, neff, period,
+                      return_full, method_kwargs):
+    """One NMF per k, then the AIC curve and the chosen k for every window draw."""
+    from musyn.selection.aic import compute_likelihood, fit_dof_linear
+    from musyn.selection.wavelet_dof import compute_total_dof
+
+    _, solutions = aic_curve(M_matrix, k_range, wavelet=wavelet, n_runs=n_runs, init=init,
+                             n_jobs=n_jobs, rng=seed, compute_dof=False)
+    n_muscles = M_matrix.shape[0]
+    ks = np.array(k_range)
+    L = np.array([compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
+                                     sdn_c=sdn_c, neff=neff) for W, C in solutions])
+    need = ks if dof_k is None else np.array(sorted(dof_k))
+    curves, picks = [], []
+    for win in bags:
+        if dof_fit == "data":
+            dof = ks * compute_total_dof(M_matrix, wavelet=wavelet, windows=win) / n_muscles
+        else:
+            d = np.array([compute_total_dof(C, wavelet=wavelet, windows=win)
+                          if k in need else np.nan for k, (_, C) in zip(ks, solutions)])
+            dof = fit_dof_linear(ks[np.isin(ks, need)], d[np.isin(ks, need)], ks) \
+                if dof_fit == "linear" else d
+        aic = L + 2.0 * ks * n_muscles + 2.0 * dof
+        curves.append(aic)
+        picks.append(select_synergy_count(aic, k_range, method, M_matrix=M_matrix,
+                                          solutions=solutions, **method_kwargs))
+    values, counts = np.unique(picks, return_counts=True)
+    k_opt = int(values[np.argmax(counts)])
+    if not return_full:
+        return k_opt
+    mean_aic = np.mean(curves, axis=0)
+    w = np.exp(-(mean_aic - mean_aic.min()) / 2)
+    return {"k_opt": k_opt, "aic_values": mean_aic, "k_range": k_range,
+            "solutions": solutions, "method": method, "period": period,
+            "windows": bags, "k_counts": dict(zip(values.tolist(), counts.tolist())),
+            "akaike_weights": w / w.sum(), "aic_bags": np.array(curves)}

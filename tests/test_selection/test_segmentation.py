@@ -89,3 +89,23 @@ def test_linear_dof_fit_and_subset():
     assert np.allclose(full, sub)
     with pytest.raises(ValueError):
         aic_curve(D, [1, 2], n_runs=1, n_jobs=1, dof_k=[1, 2])
+
+
+def test_pow2_windows_and_neff_and_bagging():
+    import musyn
+    from musyn.selection.aic import effective_sample_fraction
+    w = random_windows(4000, 300, 4, rng=0, pow2=True)
+    assert all(b - a == 256 for a, b in w)
+    rng = np.random.default_rng(0)
+    assert effective_sample_fraction(rng.standard_normal((1, 4000)))[0] > 0.8
+    assert effective_sample_fraction(np.sin(np.arange(4000) / 50)[None])[0] < 0.1
+    W = rng.uniform(0, 1, (6, 2))
+    C = np.vstack([_cyclic(T=200, ncyc=6, seed=1), np.roll(_cyclic(T=200, ncyc=6, seed=2), 100)])
+    res = musyn.select_synergy_number(W @ C, k_range=range(1, 4), segmentation="random", n_windows=1,
+                                      n_bags=4, dof_fit="linear", neff=True, n_runs=2, n_jobs=1,
+                                      seed=0, return_full=True)
+    assert sum(res["k_counts"].values()) == 4
+    assert np.isclose(res["akaike_weights"].sum(), 1)
+    k2 = musyn.select_synergy_number(W @ C, k_range=range(1, 4), dof_fit="data", n_runs=2, n_jobs=1,
+                                     events=np.arange(0, 1201, 200), seed=0)
+    assert 1 <= k2 <= 3
