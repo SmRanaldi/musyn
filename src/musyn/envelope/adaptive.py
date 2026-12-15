@@ -15,16 +15,21 @@ from __future__ import annotations
 import numpy as np
 
 # ── Backend selection ────────────────────────────────────────────────────────
-from musyn.utils.numba_support import get_adaptive_loop as _get_loop
 
-_fallback_loop, _FALLBACK_BACKEND = _get_loop()
+
+def _get_loop():
+    # Numba is imported only when the C extension is missing (slow import).
+    from musyn.utils.numba_support import get_adaptive_loop
+    return get_adaptive_loop()
+
 
 try:
     from musyn.envelope._loop import adaptive_loop_c as _cython_loop
     _BACKEND = "cython"
+    _fallback_loop = None  # loaded on first use: importing Numba is slow
 except ImportError:
     _cython_loop = None
-    _BACKEND = _FALLBACK_BACKEND
+    _fallback_loop, _BACKEND = _get_loop()
 
 
 def backend() -> str:
@@ -101,6 +106,9 @@ def adaptive_envelope(
             "window_lengths": window_lengths,
         }
 
+    global _fallback_loop
+    if _fallback_loop is None:
+        _fallback_loop = _get_loop()[0]
     return _fallback_loop(
         whitened, w_init_arr.copy(), alpha, nu, max_iter,
         convergence_threshold, chi2_alpha, w_min, w_max,

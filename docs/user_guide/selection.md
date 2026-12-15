@@ -60,24 +60,72 @@ row is decomposed with a Daubechies-5 discrete wavelet transform, and an
 signal's energy survives at the decorrelation scale. A smoother activation
 signal has fewer effective DoF than a noisy one of the same length.
 
-## Why `events` matters
+## Segmenting the activations: events, windows, or neither
 
-```{important}
-Always pass `events` when you have movement-cycle or trial boundaries.
-Without them, the wavelet DoF is computed on the *entire* signal as one
-block rather than per-cycle, which **underestimates** the DoF penalty and
-can suppress the ascending phase of the AIC curve — biasing `'min'` toward
-too large a `k`.
-```
+The wavelet DoF must be computed on segments of about one movement cycle:
+on the whole signal as one block it is underestimated, the penalty is too
+weak and `'min'` drifts toward too large a `k`. `segmentation=` chooses how
+the segments are obtained:
+
+| `segmentation` | Segments | When |
+|----------------|----------|------|
+| `'events'` | the cycles between your `events` (whole signal without events) | you know the cycle boundaries; the 2021 paper |
+| `'random'` | windows of one period T0 (estimated from the autocorrelation, or `period=`), stratified, start/end at minima of the summed envelope | cyclic task, no events |
+| `'multiscale'` | windows of random log-uniform length | non-cyclic task, no events |
+| `'auto'` (default) | `'events'` if you pass events; else `'random'` when {func}`musyn.selection.segmentation.periodicity` finds a period, `'multiscale'` otherwise | always a safe choice |
 
 ```python
-# Four movement cycles of 1200 samples each
+# Four movement cycles of 1200 samples each: the paper's criterion
 k = musyn.select_synergy_number(envelope, events=[0, 1200, 2400, 3600, 4800])
+
+# No events: musyn decides (result['segmentation'] tells what it chose)
+res = musyn.select_synergy_number(envelope, return_full=True)
 ```
 
 `events` are segment-boundary sample indices; DoF is computed independently
 per segment and **summed**
-({func}`musyn.selection.wavelet_dof.compute_wavelet_dof`).
+({func}`musyn.selection.wavelet_dof.compute_wavelet_dof`). With windows the
+DoF is rescaled to the signal length, N·Σ DoF_w / Σ L_w.
+
+### DoF across k (`dof_fit`)
+
+The total DoF grows about linearly with `k`; its per-k fluctuations are
+estimation noise that can move the AIC minimum. `dof_fit=`:
+
+- `None` — the DoF of each `k` (reference code, and the default with events);
+- `'linear'` — DoF(k) replaced by its least-squares line in `k`
+  ({func}`musyn.selection.aic.fit_dof_linear`); `dof_k=[...]` computes the DoF
+  only at those `k` (faster). Default of `'auto'` → `'random'`;
+- `'data'` — DoF(k) = k·b with b the mean DoF of the rows of M, no DoF of the
+  activations at all. Default of `'auto'` → `'multiscale'`.
+
+### Window draws (`n_bags`)
+
+With windows, `n_bags` (default 5) repeats the window draw on the same NMF
+solutions; `k_opt` is the most frequent choice and `return_full=True` adds
+`k_counts` (a unanimous vote is a sign of a reliable choice), `aic_bags` and
+`akaike_weights`. `aic_values` is then the mean curve.
+
+### Early stopping (optional)
+
+`early_stop=s` computes the `k` in increasing order and stops once the last
+`s` AIC values each rose over the previous one (on every bag). The NMF of each
+computed `k` is the one of the full sweep. It is **off by default**
+(`early_stop=None`), so the whole `k_range` is evaluated as in the reference
+code.
+
+## The legacy criterion
+
+{func}`musyn.select_synergy_number_legacy` is the criterion exactly as in the
+2021 paper and in musyn before the event-free extensions: per-k DoF on the
+`events` cycles (whole signal without events), no windows, no DoF fit, no
+bagging. It has the original signature and is equivalent to
+`select_synergy_number(..., segmentation='events', dof_fit=None, n_bags=1)`.
+Use it to reproduce published or older results.
+
+```python
+k = musyn.select_synergy_number_legacy(envelope, events=events)
+```
 
 ## Choosing a `method`
 
@@ -124,10 +172,19 @@ fits without re-running {func}`musyn.extract_synergies`.
 ## Performance
 
 Every `method` needs an NMF fit at each `k` in `k_range`
-({func}`musyn.decomposition.nnmf.run_nnmf_multi`, `n_runs` restarts each) —
-that cost is unavoidable. The wavelet-based likelihood/DoF terms, on the
-other hand, are only computed for the four AIC-curve methods; `k_range` is
-evaluated in parallel via `joblib` (`n_jobs`).
+({func}`musyn.decomposition.nnmf.run_nnmf_multi`, `n_runs` restarts each).
+All (k, run) pairs run in one `joblib` pool (`n_jobs`, default all cores),
+and the DoF of all `k` and window draws are computed together, so the
+result does not depend on `n_jobs`. The likelihood/DoF terms are computed only
+for the four AIC-curve methods.
+
+Ways to make a sweep faster, from free to approximate:
+
+- keep `n_jobs=-1`; the first call of a session pays a few seconds to start
+  the workers, later calls do not;
+- narrow `k_range` if you have a prior expectation;
+- `dof_fit='linear'` with `dof_k` (fewer DoF computations);
+- `early_stop=2` (fewer `k`, off by default).
 
 ## Key parameters
 
@@ -135,6 +192,10 @@ evaluated in parallel via `joblib` (`n_jobs`).
 |-----------|---------|-------|
 | `method` | `'min'` | See table above |
 | `k_range` | `range(1, n_muscles + 1)` | Narrow this to cut runtime if you have a prior expectation |
-| `events` | `None` | Strongly recommended — see above |
-| `n_runs` | 5 | NMF restarts per `k` (fewer than `extract_synergies`' default of 10, for speed across the whole sweep) |
+| `events` | `None` | Cycle boundaries; used whenever given |
+| `segmentation` | `'auto'` | `'events'`, `'random'`, `'multiscale'`, `'auto'` |
+| `dof_fit` / `dof_k` | `None` | Set by `'auto'` when there are no events |
+| `n_bags` | 5 | Window draws (random/multiscale) |
+| `early_stop` | `None` | Off; integer s stops after s AIC increases |
+| `n_runs` | 10 | NMF restarts per `k` (MATLAB `nnmf` 'replicates', 10) |
 | `wavelet` | `'db5'` | Daubechies-5, as in the paper |

@@ -25,8 +25,10 @@ from typing import Literal
 
 import numpy as np
 
+from musyn.decomposition._nmf_kernels import mult_update_delta, mult_update_window
 from musyn.decomposition.init_strategies import InitStrategy, get_init
 from musyn.decomposition.updates import reconstruction_error
+from musyn.utils.parallel import single_blas_thread_when_sequential
 
 StopRule = Literal["delta", "window"]
 
@@ -114,9 +116,11 @@ def run_nnmf(
 
     Notes
     -----
-    ``stop='delta'`` follows ``nnmf`` ('mult'):
+    ``stop='delta'`` follows ``nnmf`` ('mult')::
+
       C ← max(0, C * (W^T D) / (W^T W C + spacing(W^T D)))
       W ← max(0, W * (D C^T) / (W C C^T + spacing(D C^T)))
+
     and, as ``nnmf`` does, rescales the result so that each row of C has unit
     L2 norm and sorts the synergies by decreasing ||W_i||².
     ``stop='window'`` follows ``NN_mat_fact_sparse.m`` with ε = machine eps.
@@ -143,15 +147,15 @@ def run_nnmf(
         sqrteps = np.sqrt(np.finfo(float).eps)
         rms_prev = None
         for it in range(max_iter):
-            num = W.T @ D
-            C_new = np.maximum(0.0, C * (num / ((W.T @ W) @ C + np.spacing(np.abs(num)))))
+            # C_new = max(0, C * (num / ((W'W) C + spacing(|num|)))), fused (_nmf_kernels)
+            C_new, dc_abs, c_max = mult_update_delta(C, W.T @ D, (W.T @ W) @ C)
             DCt = D @ C_new.T
             CCt = C_new @ C_new.T
-            W_new = np.maximum(0.0, W * (DCt / (W @ CCt + np.spacing(np.abs(DCt)))))
+            W_new, dw_abs, w_max = mult_update_delta(W, DCt, W @ CCt)
             error = _frob(W_new, DCt, CCt)
             rms = error / np.sqrt(n_el)
-            dw = np.max(np.abs(W_new - W)) / (sqrteps + np.max(np.abs(W)))
-            dc = np.max(np.abs(C_new - C)) / (sqrteps + np.max(np.abs(C)))
+            dw = dw_abs / (sqrteps + w_max)
+            dc = dc_abs / (sqrteps + c_max)
             W, C = W_new, C_new
             error_history.append(error)
             if callback is not None:
@@ -172,10 +176,10 @@ def run_nnmf(
     else:
         eps = np.finfo(float).eps
         for it in range(max_iter):
-            C = C * (W.T @ D) / (W.T @ W @ C + eps)
+            C = mult_update_window(C, W.T @ D, W.T @ W @ C, eps)
             DCt = D @ C.T
             CCt = C @ C.T
-            W = W * DCt / (W @ CCt + eps)
+            W = mult_update_window(W, DCt, W @ CCt, eps)
             error = _frob(W, DCt, CCt)
             error_history.append(error)
             if callback is not None:
@@ -192,6 +196,49 @@ def run_nnmf(
     }
 
 
+def nnmf_run_plan(D, n_synergies, n_runs=10, init="rand", rng=None):
+    """
+    The ``n_runs`` starts of ``run_nnmf_multi``: a list of
+    ``(run_idx, seed, W0, C0)``, so the runs can be executed in any order or
+    in parallel (``nnmf_single_run``) and reduced with ``nnmf_pick_best``.
+    """
+    D = np.asarray(D, dtype=float)
+    master_rng = np.random.default_rng(rng)
+    seeds = master_rng.integers(0, 2**31, size=n_runs)
+    n_rows, n_cols = D.shape
+    plan = []
+    for run_idx, seed in enumerate(seeds):
+        W0 = C0 = None
+        if init == "rand" and run_idx == 0:
+            if n_synergies == n_cols:
+                W0, C0 = D.copy(), np.eye(n_synergies)
+            elif n_synergies == n_rows:
+                W0, C0 = np.eye(n_synergies), D.copy()
+        plan.append((run_idx, int(seed), W0, C0))
+    return plan
+
+
+def nnmf_single_run(D, n_synergies, seed, W0=None, C0=None, init="rand", max_iter=None,
+                    tol=None, window=30, stop=None, tol_x=None):
+    """One start of ``run_nnmf_multi`` (see ``nnmf_run_plan``)."""
+    return run_nnmf(D, n_synergies, init=init, max_iter=max_iter, tol=tol, rng=seed,
+                    window=window, stop=stop, tol_x=tol_x, W0=W0, C0=C0)
+
+
+def nnmf_pick_best(results, n_runs):
+    """Minimum-error solution among the runs, in run order (ties: first run)."""
+    best_error = np.inf
+    best_W = best_C = best_info = None
+    for run_idx, (W, C, info) in enumerate(results):
+        if info["final_error"] < best_error:
+            best_error = info["final_error"]
+            best_W, best_C, best_info = W, C, info
+            best_info["best_run"] = run_idx
+    best_info["n_runs"] = n_runs
+    return best_W, best_C, best_info
+
+
+@single_blas_thread_when_sequential
 def run_nnmf_multi(
     D: np.ndarray,
     n_synergies: int,
@@ -203,6 +250,7 @@ def run_nnmf_multi(
     window: int = 30,
     stop: StopRule | None = None,
     tol_x: float | None = None,
+    n_jobs: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF ``n_runs`` times and return the solution with minimum error.
@@ -223,6 +271,9 @@ def run_nnmf_multi(
         See ``run_nnmf``.
     rng : int, np.random.Generator, or None
         Master seed; each run gets an independent child generator.
+    n_jobs : int
+        Runs executed in parallel (joblib). Default 1. The result does not
+        depend on it.
 
     Returns
     -------
@@ -232,27 +283,14 @@ def run_nnmf_multi(
         Same as ``run_nnmf`` plus ``n_runs`` and ``best_run`` index.
     """
     D = np.asarray(D, dtype=float)
-    master_rng = np.random.default_rng(rng)
-    seeds = master_rng.integers(0, 2**31, size=n_runs)
-    n_rows, n_cols = D.shape
-
-    best_error = np.inf
-    best_W = best_C = best_info = None
-
-    for run_idx, seed in enumerate(seeds):
-        W0 = C0 = None
-        if init == "rand" and run_idx == 0:
-            if n_synergies == n_cols:
-                W0, C0 = D.copy(), np.eye(n_synergies)
-            elif n_synergies == n_rows:
-                W0, C0 = np.eye(n_synergies), D.copy()
-        W, C, info = run_nnmf(D, n_synergies, init=init, max_iter=max_iter,
-                              tol=tol, rng=int(seed), window=window, stop=stop,
-                              tol_x=tol_x, W0=W0, C0=C0)
-        if info["final_error"] < best_error:
-            best_error = info["final_error"]
-            best_W, best_C, best_info = W, C, info
-            best_info["best_run"] = run_idx
-
-    best_info["n_runs"] = n_runs
-    return best_W, best_C, best_info
+    plan = nnmf_run_plan(D, n_synergies, n_runs, init, rng)
+    kw = dict(init=init, max_iter=max_iter, tol=tol, window=window, stop=stop, tol_x=tol_x)
+    if n_jobs == 1:
+        results = [nnmf_single_run(D, n_synergies, seed, W0, C0, **kw)
+                   for _, seed, W0, C0 in plan]
+    else:
+        from joblib import Parallel, delayed
+        results = Parallel(n_jobs=n_jobs)(
+            delayed(nnmf_single_run)(D, n_synergies, seed, W0, C0, **kw)
+            for _, seed, W0, C0 in plan)
+    return nnmf_pick_best(results, n_runs)

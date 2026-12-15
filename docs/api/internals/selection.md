@@ -19,10 +19,24 @@ Requires `musyn[wavelet]` (PyWavelets).
    :members:
 ```
 
+## Event-free segmentation
+
+```{eval-rst}
+.. automodule:: musyn.selection.segmentation
+   :members:
+```
+
 ## AIC computation
 
 ```{eval-rst}
 .. automodule:: musyn.selection.aic
+   :members:
+```
+
+## Legacy criterion
+
+```{eval-rst}
+.. automodule:: musyn.selection.legacy
    :members:
 ```
 

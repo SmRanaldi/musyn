@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance (results unchanged, bit for bit)
+- Speed work on top of tag `ref/pre-optimization`; `benchmarks/reference.py`
+  checks every output (k, AIC curves, bags, DoF, likelihoods, W, C) against
+  that tag on fixed-seed data (`benchmarks/datasets.py`).
+- Wavelet DoF: rows and equal-length segments transformed together, the
+  `resample_poly` filter cached, periodogram with the same `scipy.fft`
+  operations, approximation spectrum only at the selected level
+  (`row_dofs`, `row_dofs_batch`, `total_dofs`); about 13x per call.
+- NMF: the element-wise steps of the multiplicative updates fused in a kernel
+  (`decomposition/_nmf_loop.pyx`, Cython > Numba > NumPy as for the envelope;
+  `MUSYN_NMF_BACKEND` forces one); matrix products unchanged (BLAS).
+- Parallelism: all (k, run) NMF starts in one joblib pool
+  (`aic.nmf_solutions`, `run_nnmf_multi(n_jobs=…)`), DoF of all k and of
+  all window draws computed in parallel; reductions keep the original order.
+- Numba and `scipy.stats` imported only when needed (faster worker start-up).
+- `setup.py` skips an extension that fails to compile instead of failing.
+- With `n_jobs=1`, BLAS runs on one thread (threadpoolctl), as in the joblib
+  workers: faster on these small matrices, and n_jobs=1 gives the same bits
+  as n_jobs>1 (`musyn.utils.parallel`).
+
+### Added
+- `musyn.select_synergy_number_legacy`: the 2021 criterion exactly as
+  published (event-based per-k DoF, whole signal without events, no windows,
+  no DoF fit, no bagging), with the original signature; bit-identical to
+  `select_synergy_number` on main before the event-free extensions.
+- Usage guide (`docs/user_guide/usage.md`); README, user guide, API pages
+  updated for segmentation, DoF fits, bagging, early stop, legacy criterion
+  and the compiled NMF kernel.
+- `select_synergy_number(early_stop=s)`: optional early stop of the AIC sweep
+  after s consecutive increases (k computed in increasing order, s + 1 at a
+  time; same NMF per k). Off by default (`None`): the full k_range, as in the
+  reference code.
+
+### Added
+- Event-free segmentation for the wavelet DoF (`musyn.selection.segmentation`):
+  `estimate_period` (fundamental period from the autocorrelation),
+  `random_windows` (K windows of one period ±20%, random starts) and
+  `n_windows_for_coverage`. `compute_wavelet_dof`, `compute_total_dof`,
+  `compute_aic_for_k` and `aic_curve` accept `windows`; the DoF is estimated
+  as N · Σ DoF_w / Σ L_w. `select_synergy_number(segmentation='random',
+  n_windows=…, coverage=…, period=…)`. With events, the
+  default (`segmentation='auto'`) uses them, as in the reference code.
+- `random_windows(placement='stratified')` (evenly spaced starts, one random
+  offset) and `snap_to_minima=True` (boundaries at minima of the summed
+  envelope, `snap_windows`); `select_synergy_number(window_placement=…,
+  snap_to_minima=…)`.
+- Linear DoF fit across k: `aic_curve(dof_fit='linear', dof_k=[…])`,
+  `fit_dof_linear`, `select_synergy_number(dof_fit=…, dof_k=…)`. With `dof_k`
+  the DoF is computed only at those k. Default `dof_fit=None` (reference code).
+- `dof_fit='data'` (slope b from the DoF of the rows of M, penalty 2k(N_M + b));
+  `neff=True` (likelihood scaled by the residuals' N_eff/N from the
+  autocorrelation, `effective_sample_fraction`); `random_windows(pow2=True)`
+  and `window_jitter`; `n_bags` (repeated window draws: `k_counts`,
+  `akaike_weights`; 5 draws by default with `segmentation='random'`).
+- `segmentation='auto'` (new default of `select_synergy_number`): events
+  when given; without events, `periodicity` (period, autocorrelation peak,
+  agreement across muscles) decides between one-period random windows
+  (stratified, snapped to minima, `dof_fit='linear'`) and
+  `segmentation='multiscale'` (`multiscale_windows`: random windows of
+  log-uniform random length, `dof_fit='data'`) for signals with no period.
+  Options set by the caller are kept. The result reports `segmentation` and
+  `periodicity`.
+
 ### Changed
 - NMF defaults now reproduce the NMF used by the reference code for the
   simulations of Ranaldi et al. (2021) (`synergiesAICWavelet.m`, init

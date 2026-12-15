@@ -1,13 +1,15 @@
 # User guide
 
-How each algorithm works, what its parameters mean, and when to reach for
-it. Each page maps directly onto the paper section or MATLAB file it
+Start with the {doc}`usage` (a complete walkthrough, from raw EMG to
+synergies, with and without cycle events). The other pages explain how each
+algorithm works, what its parameters mean, and when to reach for it. Each page maps directly onto the paper section or MATLAB file it
 replaces — see {doc}`../references` for the full citations and
 {doc}`../api/index` for the exhaustive parameter/return reference.
 
 ```{toctree}
 :maxdepth: 1
 
+usage
 envelope
 synergies
 selection

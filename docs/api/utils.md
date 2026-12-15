@@ -27,3 +27,10 @@ rather than for everyday analysis.
 ```{eval-rst}
 .. autofunction:: musyn.utils.get_adaptive_loop
 ```
+
+## BLAS threading
+
+```{eval-rst}
+.. automodule:: musyn.utils.parallel
+   :members:
+```

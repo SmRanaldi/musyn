@@ -5,7 +5,7 @@
 ```bash
 pip install musyn                  # core: envelope + NMF + AIC (min/der/firstpeak/lastpeak need `[wavelet]`)
 pip install musyn[wavelet]         # + PyWavelets, for AIC-curve-based selection methods
-pip install musyn[jit]             # + Numba JIT backend for the envelope hot loop
+pip install musyn[jit]             # + Numba JIT backend (envelope loop, NMF kernel)
 pip install musyn[ecg]             # + scikit-learn, for ECG artifact removal
 pip install musyn[plot]            # + matplotlib, for the example scripts
 pip install musyn[all]             # everything above, plus dev tools
@@ -29,11 +29,12 @@ If you only use the default `method='min'`, install `musyn[wavelet]`.
 ## Building from source
 
 A C compiler (`gcc`, `clang`, or MSVC) lets `pip` compile the Cython
-extension that backs the adaptive envelope loop
-(`src/musyn/envelope/_loop.pyx`), which is 100–500× faster than the pure
-NumPy fallback. If no compiler is found, installation still succeeds and
-falls back automatically — first to Numba (if `musyn[jit]` is installed),
-then to NumPy. See {doc}`user_guide/envelope` for details on the backend
+extensions: the adaptive envelope loop (`src/musyn/envelope/_loop.pyx`,
+100–500× faster than the pure NumPy fallback) and the fused NMF update
+kernel (`src/musyn/decomposition/_nmf_loop.pyx`, about 4× on that step). If no
+compiler is found, or one extension fails to compile, installation still
+succeeds and falls back automatically — first to Numba (if `musyn[jit]` is
+installed), then to NumPy — with the same results. See {doc}`user_guide/envelope` for details on the backend
 selection, and check `info['backend']` in `extract_envelope`'s return value
 to confirm which one is active.
 

@@ -39,23 +39,32 @@ NMF is non-convex — different starting points converge to different local
 optima. Soomro et al. (2018) compare three initialization strategies (see
 {doc}`../api/internals/decomposition`):
 
-- **`'rand'`** ({func}`musyn.decomposition.init_strategies.init_rand`) — both
-  `W` and `C` drawn `Uniform[0, 1]`. Simple, but no structural prior.
+- **`'rand'`** ({func}`musyn.decomposition.init_strategies.init_rand`,
+  **default**) — both `W` and `C` drawn `Uniform[0, 1]`, updated with the
+  multiplicative rule of MATLAB `nnmf` ('mult', MaxIter 1000, TolFun/TolX
+  1e-4, synergies sorted by ‖W_i‖², rows of C unit norm). This is the NMF of
+  the reference code of Ranaldi et al. (2021), so it is the default.
 - **`'nsvd'`** ({func}`musyn.decomposition.init_strategies.init_nsvd`) —
   Boutsidis & Gallopoulos' non-negative double SVD: splits each singular
   vector into positive/negative parts and keeps whichever has larger norm.
   Deterministic given `D`.
-- **`'sparse'`** ({func}`musyn.decomposition.init_strategies.init_sparse`,
-  **default**) — `W` starts near-zero with exactly one large ("peak") entry
-  per column, biasing each synergy toward a distinct dominant muscle from
-  the start. Empirically the best-performing strategy across all
-  muscle-correlation levels tested in the paper, which is why it's the
-  package default.
+- **`'sparse'`** ({func}`musyn.decomposition.init_strategies.init_sparse`)
+  — `W` starts near-zero with exactly one large ("peak") entry per column,
+  biasing each synergy toward a distinct dominant muscle from the start;
+  updated as in `NN_mat_fact_sparse.m` (stop when ‖D − WC‖ changes by less
+  than 1e-5 over 30 iterations, up to 100 000). Empirically the best strategy
+  in Soomro et al. (2018), but slower to converge.
 
 Because results depend on initialization, {func}`musyn.extract_synergies`
 runs `n_runs` independent restarts (default 10) and keeps the one with the
 lowest final reconstruction error — see
-{func}`musyn.decomposition.nnmf.run_nnmf_multi`.
+{func}`musyn.decomposition.nnmf.run_nnmf_multi` (`n_jobs=` runs the restarts
+in parallel; the result does not depend on it). With `init='rand'` and `k`
+equal to the number of muscles or samples, the first run starts from the
+exact factorization, as `nnmf` does.
+
+The element-wise part of each update runs in a compiled kernel (Cython,
+else Numba, else NumPy; all give the same bits), the matrix products in BLAS.
 
 ## Choosing `k`
 
@@ -86,8 +95,9 @@ ground-truth `W` to compare against (e.g. on synthetic data) — with
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `init` | `'sparse'` | Empirically best per Soomro et al. (2018) |
+| `init` | `'rand'` | MATLAB `nnmf` 'mult', as in the reference code; `'sparse'` per Soomro et al. (2018) |
 | `n_runs` | 10 | More restarts reduce the risk of a bad local optimum, at linear cost |
-| `max_iter` | 1000 | Per-run cap |
-| `tol` | 1e-4 | Relative reconstruction-error change to declare convergence |
+| `max_iter` | None → 1000 (`'rand'`), 100 000 (`'sparse'`/`'nsvd'`) | Per-run cap |
+| `tol` | None → 1e-4 relative (`'rand'`), 1e-5 absolute over 30 iterations (`'sparse'`/`'nsvd'`) | Convergence threshold |
+| `seed` | None | Seed of the restarts |
 | `normalize_W` | `True` | L1-normalizes each `W` column, rescaling `C` accordingly, so columns are comparable across runs/subjects |

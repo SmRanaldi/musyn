@@ -1,6 +1,6 @@
 # Top-level API (`musyn`)
 
-These six names, plus the `preprocessing` subpackage, make up
+These seven names, plus the `preprocessing` subpackage, make up
 `musyn.__all__` — everything reachable directly from `import musyn`.
 
 ## Envelope extraction
@@ -19,6 +19,12 @@ These six names, plus the `preprocessing` subpackage, make up
 
 ```{eval-rst}
 .. autofunction:: musyn.select_synergy_number
+```
+
+Legacy criterion (Ranaldi et al. 2021 as published, event-based):
+
+```{eval-rst}
+.. autofunction:: musyn.select_synergy_number_legacy
 ```
 
 ## Quality metrics

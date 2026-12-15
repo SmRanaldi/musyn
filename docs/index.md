@@ -22,7 +22,7 @@ from musyn.preprocessing import condition_emg
 
 emg_clean = condition_emg(raw_emg, fs=2000.0)
 envelope = musyn.extract_envelope(emg_clean.T, fs=2000.0)
-k = musyn.select_synergy_number(envelope)
+k = musyn.select_synergy_number(envelope)   # events optional
 W, C, info = musyn.extract_synergies(envelope, n_synergies=k)
 ```
 
@@ -30,8 +30,8 @@ W, C, info = musyn.extract_synergies(envelope, n_synergies=k)
 :gutter: 3
 
 :::{grid-item-card} Getting started
-{doc}`installation` and {doc}`quickstart` — install musyn and run your
-first envelope/synergy pipeline in a few lines.
+{doc}`installation`, {doc}`quickstart` and the {doc}`user_guide/usage` —
+install musyn and run your first envelope/synergy pipeline.
 :::
 
 :::{grid-item-card} User guide
