@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance (results unchanged, bit for bit)
+- Speed work on top of tag `ref/pre-optimization`; `benchmarks/reference.py`
+  checks every output (k, AIC curves, bags, DoF, likelihoods, W, C) against
+  that tag on fixed-seed data (`benchmarks/datasets.py`).
+- Wavelet DoF: rows and equal-length segments transformed together, the
+  `resample_poly` filter cached, periodogram with the same `scipy.fft`
+  operations, approximation spectrum only at the selected level
+  (`row_dofs`, `row_dofs_batch`, `total_dofs`); about 13x per call.
+- NMF: the element-wise steps of the multiplicative updates fused in a kernel
+  (`decomposition/_nmf_loop.pyx`, Cython > Numba > NumPy as for the envelope;
+  `MUSYN_NMF_BACKEND` forces one); matrix products unchanged (BLAS).
+- Parallelism: all (k, run) NMF starts in one joblib pool
+  (`aic.nmf_solutions`, `run_nnmf_multi(n_jobs=…)`), DoF of all k and of
+  all window draws computed in parallel; reductions keep the original order.
+- Numba and `scipy.stats` imported only when needed (faster worker start-up).
+- `setup.py` skips an extension that fails to compile instead of failing.
+
 ### Added
 - Event-free segmentation for the wavelet DoF (`musyn.selection.segmentation`):
   `estimate_period` (fundamental period from the autocorrelation),
