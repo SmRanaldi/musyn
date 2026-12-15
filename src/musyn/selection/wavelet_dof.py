@@ -31,11 +31,12 @@ IEEE Trans Neural Syst Rehabil Eng.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from math import gcd
 
 import numpy as np
-from scipy.signal import periodogram as scipy_periodogram
-from scipy.signal import resample_poly
+from scipy import fft as sp_fft
+from scipy.signal import firwin, upfirdn
 
 try:
     import pywt
@@ -53,10 +54,133 @@ def _check_pywt() -> None:
         )
 
 
+def _output_len(len_h: int, in_len: int, up: int, down: int) -> int:
+    """Output length of ``upfirdn`` (as scipy.signal._upfirdn._output_len)."""
+    in_len_copy = in_len + (len_h + (-len_h % up)) // up - 1
+    nt = in_len_copy * up
+    need = nt // down
+    if nt % down > 0:
+        need += 1
+    return need
+
+
+@lru_cache(maxsize=None)
+def _poly_filter(up: int, down: int, n_in: int):
+    """Zero-padded FIR of ``resample_poly(..., window=('kaiser', 5.0))``.
+
+    Same filter design and padding as scipy's ``resample_poly`` (cached here,
+    since scipy redesigns it on every call); the output is bit-identical.
+    """
+    max_rate = max(up, down)
+    half_len = 10 * max_rate
+    h = firwin(2 * half_len + 1, 1.0 / max_rate, window=("kaiser", 5.0))
+    h *= up
+    n_pre_pad = down - half_len % down
+    n_post_pad = 0
+    n_pre_remove = (half_len + n_pre_pad) // down
+    n_out = n_in * up
+    n_out = n_out // down + bool(n_out % down)
+    while _output_len(len(h) + n_pre_pad + n_post_pad, n_in, up, down) < n_out + n_pre_remove:
+        n_post_pad += 1
+    h = np.concatenate((np.zeros(n_pre_pad), h, np.zeros(n_post_pad)))
+    return h, n_pre_remove, n_pre_remove + n_out
+
+
 def _resample_to(x: np.ndarray, n: int) -> np.ndarray:
-    """MATLAB ``resample(x, n, len(x))``: polyphase FIR with a Kaiser (beta 5) window."""
-    g = gcd(n, len(x))
-    return resample_poly(x, n // g, len(x) // g, window=("kaiser", 5.0))
+    """MATLAB ``resample(x, n, len(x))`` along the last axis: polyphase FIR,
+    Kaiser (beta 5) window (= ``scipy.signal.resample_poly``)."""
+    n_in = x.shape[-1]
+    g = gcd(n, n_in)
+    up, down = n // g, n_in // g
+    if up == down == 1:
+        return np.array(x, dtype=float, copy=True)
+    h, a, b = _poly_filter(up, down, n_in)
+    return upfirdn(h, x, up, down, axis=-1, mode="constant", cval=0)[..., a:b]
+
+
+def _periodogram(x: np.ndarray) -> np.ndarray:
+    """``scipy.signal.periodogram(x, nfft=N, detrend=False)[1]`` along the last
+    axis, with the same operations (boxcar window, density scaling)."""
+    n = x.shape[-1]
+    X = sp_fft.rfft(x, n=n, axis=-1)
+    P = np.conjugate(X) * X
+    P *= 1.0 / (1.0 * n)
+    if n % 2:
+        P[..., 1:] *= 2
+    else:
+        P[..., 1:-1] *= 2
+    return P.real
+
+
+def _dof_rows(X: np.ndarray, wavelet: str) -> np.ndarray:
+    """
+    DoF of each row of a segment matrix (rows x N); row r gives the value of
+    ``DoFWaveletEvents.m`` on ``X[r]`` (mean removed here), at least 1.
+
+    All rows are transformed together (the per-row operations are the same
+    as on a single row). Only the approximation spectrum of the selected
+    level is computed, the one the DoF formula uses.
+    """
+    X = np.asarray(X, dtype=float)
+    R, N = X.shape
+    n = int(np.floor(np.log2(N))) if N > 0 else 0
+    if n < 2:
+        return np.ones(R)
+    signal = X - np.mean(X, axis=1, keepdims=True)
+
+    cas, lca, pcd = [], [], []
+    ca = signal
+    for _ in range(n):
+        ca, cd = pywt.dwt(ca, wavelet, axis=-1)
+        cas.append(ca)
+        lca.append(ca.shape[1])
+        rcd = _resample_to(cd, N)
+        rcd -= np.mean(rcd, axis=1, keepdims=True)
+        pcd.append(_periodogram(rcd))
+    ps = _periodogram(signal)
+    L_ps = ps.shape[1]
+    Ls = [max(1, min(int(np.round(L_ps / (2 ** i))), L_ps)) for i in range(n)]
+
+    out = np.empty(R)
+    idxs = np.empty(R, dtype=int)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for r in range(R):
+            # Correlation between each detail spectrum and the signal spectrum,
+            # on L2-normalized slices (NaN when a slice is constant, as MATLAB corr).
+            cpCD = np.empty(n)
+            for i in range(n):
+                L = Ls[i]
+                a = pcd[i][r, :L]
+                b = ps[r, :L]
+                if L < 2 or np.std(a) == 0 or np.std(b) == 0:
+                    cpCD[i] = np.nan
+                else:
+                    cpCD[i] = float(np.corrcoef(a / np.linalg.norm(a),
+                                                b / np.linalg.norm(b))[0, 1])
+            # Decorrelation index (0-based here; MATLAB idx = this + 1).
+            d = np.diff(cpCD)
+            finite = np.isfinite(d)
+            idx = n - 2  # fallback: CA of the last level
+            if finite.any():
+                threshold = -0.05 * float(np.max(np.abs(d[finite])))
+                hits = np.where(finite & (d > threshold))[0]
+                if len(hits):
+                    idx = min(int(hits[0]), n - 2)
+            idxs[r] = idx
+
+    # DoF = len(CA{h+1}) * (1 + min(1, P_detail / P_approx))
+    for idx in np.unique(idxs):
+        rows = np.where(idxs == idx)[0]
+        rca = _resample_to(cas[idx + 1][rows], N)
+        rca -= np.mean(rca, axis=1, keepdims=True)
+        pca = _periodogram(rca)
+        for j, r in enumerate(rows):
+            p_d = float(np.sum(pcd[idx + 1][r]))
+            p_a = float(np.sum(pca[j]))
+            ratio = min(1.0, p_d / p_a) if p_a > 0.0 else 1.0
+            dof = float(lca[idx + 1]) * (1.0 + ratio)
+            out[r] = 1.0 if np.isnan(dof) else max(1.0, dof)
+    return out
 
 
 def _compute_dof_segment(segment: np.ndarray, wavelet: str) -> float:
@@ -66,58 +190,61 @@ def _compute_dof_segment(segment: np.ndarray, wavelet: str) -> float:
     Matches the inner loop body of ``DoFWaveletEvents.m``. Returns max(1, DoF)
     so degenerate segments contribute at least 1.
     """
-    signal = np.asarray(segment, dtype=float)
-    signal = signal - np.mean(signal)
-    N = len(signal)
-    n = int(np.floor(np.log2(N)))
-    if n < 2:
-        return 1.0
+    return float(_dof_rows(np.asarray(segment, dtype=float)[None, :], wavelet)[0])
 
-    lca, pca, pcd = [], [], []
-    ca = signal
-    for _ in range(n):
-        ca, cd = pywt.dwt(ca, wavelet)
-        lca.append(len(ca))
-        rca = _resample_to(ca, N)
-        rca -= np.mean(rca)
-        rcd = _resample_to(cd, N)
-        rcd -= np.mean(rcd)
-        pca.append(scipy_periodogram(rca, nfft=N, detrend=False)[1])
-        pcd.append(scipy_periodogram(rcd, nfft=N, detrend=False)[1])
 
-    ps = scipy_periodogram(signal, nfft=N, detrend=False)[1]
-    L_ps = len(ps)
+def _segments(n_samples, events, windows):
+    """(start, stop) of the segments used, and whether they are windows."""
+    if windows is not None:
+        return [(a, b) for a, b in windows if len(range(n_samples)[a:b]) >= 4], True
+    if events is None or len(events) < 2:
+        return None, False
+    ev = np.asarray(events, dtype=int)
+    return [(ev[i], ev[i + 1]) for i in range(len(ev) - 1)
+            if len(range(n_samples)[ev[i]:ev[i + 1]]) >= 4], False
 
-    # Correlation between each detail spectrum and the signal spectrum,
-    # on L2-normalized slices (NaN when a slice is constant, as MATLAB corr).
-    cpCD = np.empty(n)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        for i in range(n):
-            L = max(1, min(int(np.round(L_ps / (2 ** i))), L_ps))
-            a = pcd[i][:L]
-            b = ps[:L]
-            if L < 2 or np.std(a) == 0 or np.std(b) == 0:
-                cpCD[i] = np.nan
-            else:
-                cpCD[i] = float(np.corrcoef(a / np.linalg.norm(a), b / np.linalg.norm(b))[0, 1])
 
-    # Decorrelation index (0-based here; MATLAB idx = this + 1).
-    d = np.diff(cpCD)
-    finite = np.isfinite(d)
-    idx = n - 2  # fallback: CA of the last level
-    if finite.any():
-        threshold = -0.05 * float(np.max(np.abs(d[finite])))
-        hits = np.where(finite & (d > threshold))[0]
-        if len(hits):
-            idx = min(int(hits[0]), n - 2)
+def row_dofs(
+    X: np.ndarray,
+    wavelet: str = "db5",
+    events: np.ndarray | None = None,
+    windows: list[tuple[int, int]] | None = None,
+) -> np.ndarray:
+    """
+    ``compute_wavelet_dof`` of every row of ``X`` (rows x N), all rows at once.
 
-    # DoF = len(CA{h+1}) * (1 + min(1, P_detail / P_approx))
-    p_d = float(np.sum(pcd[idx + 1]))
-    p_a = float(np.sum(pca[idx + 1]))
-    ratio = min(1.0, p_d / p_a) if p_a > 0.0 else 1.0
-    dof = float(lca[idx + 1]) * (1.0 + ratio)
-
-    return 1.0 if np.isnan(dof) else max(1.0, dof)
+    Segments of equal length are transformed together; the result equals
+    ``[compute_wavelet_dof(x, ...) for x in X]``.
+    """
+    _check_pywt()
+    X = np.atleast_2d(np.asarray(X, dtype=float))
+    R, N = X.shape
+    segs, is_win = _segments(N, events, windows)
+    if segs is None:
+        return _dof_rows(X, wavelet)
+    seg_dof = np.empty((R, len(segs)))
+    by_len: dict[int, list[int]] = {}
+    for s, (a, b) in enumerate(segs):
+        by_len.setdefault(len(range(N)[a:b]), []).append(s)
+    for L, ss in by_len.items():
+        stack = np.concatenate([X[:, segs[s][0]:segs[s][1]] for s in ss], axis=0)
+        d = _dof_rows(stack, wavelet).reshape(len(ss), R)
+        for j, s in enumerate(ss):
+            seg_dof[:, s] = d[j]
+    out = np.empty(R)
+    for r in range(R):
+        total = 0.0
+        length = 0.0
+        for s, (a, b) in enumerate(segs):
+            total += seg_dof[r, s]
+            length += len(range(N)[a:b])
+        if is_win:
+            if length == 0:
+                raise ValueError("no window of at least 4 samples")
+            out[r] = max(1.0, N * total / length)
+        else:
+            out[r] = max(1.0, total)
+    return out
 
 
 def compute_wavelet_dof(
@@ -154,30 +281,8 @@ def compute_wavelet_dof(
     n_dof : float
         Sum of per-cycle effective DoF, or its window estimate (>= 1).
     """
-    _check_pywt()
     arr = np.asarray(C_row, dtype=float)
-
-    if windows is not None:
-        dof = length = 0.0
-        for a, b in windows:
-            seg = arr[a:b]
-            if len(seg) >= 4:
-                dof += _compute_dof_segment(seg, wavelet)
-                length += len(seg)
-        if length == 0:
-            raise ValueError("no window of at least 4 samples")
-        return max(1.0, len(arr) * dof / length)
-
-    if events is None or len(events) < 2:
-        return _compute_dof_segment(arr, wavelet)
-
-    total = 0.0
-    ev = np.asarray(events, dtype=int)
-    for i in range(len(ev) - 1):
-        seg = arr[ev[i]: ev[i + 1]]
-        if len(seg) >= 4:
-            total += _compute_dof_segment(seg, wavelet)
-    return max(1.0, total)
+    return float(row_dofs(arr[None, :], wavelet, events=events, windows=windows)[0])
 
 
 def compute_total_dof(
@@ -201,7 +306,4 @@ def compute_total_dof(
     -------
     total_dof : float
     """
-    return sum(
-        compute_wavelet_dof(C[i], wavelet=wavelet, events=events, windows=windows)
-        for i in range(C.shape[0])
-    )
+    return sum(float(v) for v in row_dofs(C, wavelet=wavelet, events=events, windows=windows))

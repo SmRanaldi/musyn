@@ -86,3 +86,8 @@ htmlcov/
 
 # Sphinx docs build output
 docs/_build/
+
+# Reference outputs of benchmarks/reference.py (28 MB, rebuilt from tag ref/pre-optimization)
+benchmarks/reference/
+# Cython-generated C sources
+src/musyn/decomposition/_nmf_loop.c

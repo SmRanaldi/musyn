@@ -25,6 +25,7 @@ from typing import Literal
 
 import numpy as np
 
+from musyn.decomposition._nmf_kernels import mult_update_delta, mult_update_window
 from musyn.decomposition.init_strategies import InitStrategy, get_init
 from musyn.decomposition.updates import reconstruction_error
 
@@ -143,15 +144,15 @@ def run_nnmf(
         sqrteps = np.sqrt(np.finfo(float).eps)
         rms_prev = None
         for it in range(max_iter):
-            num = W.T @ D
-            C_new = np.maximum(0.0, C * (num / ((W.T @ W) @ C + np.spacing(np.abs(num)))))
+            # C_new = max(0, C * (num / ((W'W) C + spacing(|num|)))), fused (_nmf_kernels)
+            C_new, dc_abs, c_max = mult_update_delta(C, W.T @ D, (W.T @ W) @ C)
             DCt = D @ C_new.T
             CCt = C_new @ C_new.T
-            W_new = np.maximum(0.0, W * (DCt / (W @ CCt + np.spacing(np.abs(DCt)))))
+            W_new, dw_abs, w_max = mult_update_delta(W, DCt, W @ CCt)
             error = _frob(W_new, DCt, CCt)
             rms = error / np.sqrt(n_el)
-            dw = np.max(np.abs(W_new - W)) / (sqrteps + np.max(np.abs(W)))
-            dc = np.max(np.abs(C_new - C)) / (sqrteps + np.max(np.abs(C)))
+            dw = dw_abs / (sqrteps + w_max)
+            dc = dc_abs / (sqrteps + c_max)
             W, C = W_new, C_new
             error_history.append(error)
             if callback is not None:
@@ -172,10 +173,10 @@ def run_nnmf(
     else:
         eps = np.finfo(float).eps
         for it in range(max_iter):
-            C = C * (W.T @ D) / (W.T @ W @ C + eps)
+            C = mult_update_window(C, W.T @ D, W.T @ W @ C, eps)
             DCt = D @ C.T
             CCt = C @ C.T
-            W = W * DCt / (W @ CCt + eps)
+            W = mult_update_window(W, DCt, W @ CCt, eps)
             error = _frob(W, DCt, CCt)
             error_history.append(error)
             if callback is not None:
