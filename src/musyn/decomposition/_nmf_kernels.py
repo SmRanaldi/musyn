@@ -14,9 +14,20 @@ description and is the code ``nnmf.py`` used before the kernels existed.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
-from musyn.utils.numba_support import NUMBA_AVAILABLE, njit
+try:  # compiled C extension first; Numba is imported only without it (slow import)
+    from musyn.decomposition._nmf_loop import mult_update_delta as _delta_c
+    from musyn.decomposition._nmf_loop import mult_update_window as _window_c
+except ImportError:
+    _delta_c = _window_c = None
+
+if _delta_c is None or os.environ.get("MUSYN_NMF_BACKEND") == "numba":
+    from musyn.utils.numba_support import NUMBA_AVAILABLE, njit
+else:
+    NUMBA_AVAILABLE = False
 
 
 def _delta_numpy(X, num, den):
@@ -31,18 +42,16 @@ def _window_numpy(X, num, den, eps):
 if NUMBA_AVAILABLE:
     import math
 
-    _TINY = 4.9406564584124654e-324
+    # np.spacing of a double with biased exponent E: 2^(E-1075), floored at
+    # 2^-1074 (E = 0, subnormals); nan for inf/nan (E = 2047). Indexed by E.
+    with np.errstate(over="ignore", invalid="ignore"):
+        _SPACING = np.spacing(np.ldexp(1.0, np.arange(2048) - 1023))
+    _SPACING[0] = 4.9406564584124654e-324
+    _SPACING[2047] = np.nan
+    _DBL_MAX = 1.7976931348623157e308
 
     @njit(cache=True, nogil=True)
-    def _spacing_nb(x):
-        if x == 0.0:
-            return _TINY
-        e = math.frexp(x)[1]
-        s = math.ldexp(1.0, e - 53)
-        return s if s > _TINY else _TINY
-
-    @njit(cache=True, nogil=True)
-    def _delta_numba(X, num, den):
+    def _delta_numba_kernel(X, num, num_bits, den, table):
         r, c = X.shape
         out = np.empty((r, c))
         dmax = 0.0
@@ -51,17 +60,23 @@ if NUMBA_AVAILABLE:
             for j in range(c):
                 x = X[i, j]
                 n = num[i, j]
-                v = x * (n / (den[i, j] + _spacing_nb(abs(n))))
+                sp = table[(num_bits[i, j] >> 52) & 0x7FF]  # spacing(|n|)
+                if abs(n) == _DBL_MAX:
+                    sp = np.inf
+                v = x * (n / (den[i, j] + sp))
                 if 0.0 > v:
                     v = 0.0
                 out[i, j] = v
                 a = abs(v - x)
-                if a > dmax:
+                if a > dmax or a != a:  # NaN propagates, as np.max
                     dmax = a
                 a = abs(x)
-                if a > xmax:
+                if a > xmax or a != a:
                     xmax = a
         return out, dmax, xmax
+
+    def _delta_numba(X, num, den):
+        return _delta_numba_kernel(X, num, num.view(np.uint64), den, _SPACING)
 
     @njit(cache=True, nogil=True)
     def _window_numba(X, num, den, eps):
@@ -72,19 +87,18 @@ if NUMBA_AVAILABLE:
                 out[i, j] = X[i, j] * num[i, j] / (den[i, j] + eps)
         return out
 
-try:
-    from musyn.decomposition._nmf_loop import mult_update_delta as _delta_c
-    from musyn.decomposition._nmf_loop import mult_update_window as _window_c
-    BACKEND = "cython"
-except ImportError:
-    _delta_c = _window_c = None
-    BACKEND = "numba" if NUMBA_AVAILABLE else "numpy"
+BACKEND = "cython" if _delta_c is not None else ("numba" if NUMBA_AVAILABLE else "numpy")
 
 _IMPL = {
     "numpy": (_delta_numpy, _window_numpy),
     **({"numba": (_delta_numba, _window_numba)} if NUMBA_AVAILABLE else {}),
     **({"cython": (_delta_c, _window_c)} if _delta_c is not None else {}),
 }
+
+
+# MUSYN_NMF_BACKEND=cython|numba|numpy forces a backend (also in joblib workers).
+if os.environ.get("MUSYN_NMF_BACKEND") in _IMPL:
+    BACKEND = os.environ["MUSYN_NMF_BACKEND"]
 
 
 def available_backends() -> list[str]:

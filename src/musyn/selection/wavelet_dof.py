@@ -307,3 +307,51 @@ def compute_total_dof(
     total_dof : float
     """
     return sum(float(v) for v in row_dofs(C, wavelet=wavelet, events=events, windows=windows))
+
+
+def row_dofs_batch(
+    jobs: list,
+    wavelet: str = "db5",
+    n_jobs: int = 1,
+) -> list[np.ndarray]:
+    """
+    ``row_dofs`` of several matrices, in parallel over chunks of rows.
+
+    ``jobs`` is a list of ``(X, events, windows)``; returns one array of row
+    DoF per job. Rows are independent, so the result equals
+    ``[row_dofs(X, wavelet, events, windows) for X, events, windows in jobs]``
+    whatever the chunking.
+    """
+    jobs = [(np.atleast_2d(np.asarray(X, dtype=float)), ev, win) for X, ev, win in jobs]
+    if n_jobs == 1:
+        return [row_dofs(X, wavelet, ev, win) for X, ev, win in jobs]
+    from joblib import Parallel, delayed, effective_n_jobs
+    n_workers = max(1, effective_n_jobs(n_jobs))
+    n_rows = sum(X.shape[0] for X, _, _ in jobs)
+    size = max(1, -(-n_rows // (2 * n_workers)))
+    tasks = [(j, a, min(a + size, X.shape[0]))
+             for j, (X, _, _) in enumerate(jobs) for a in range(0, X.shape[0], size)]
+    parts = Parallel(n_jobs=n_jobs)(
+        delayed(row_dofs)(jobs[j][0][a:b], wavelet, jobs[j][1], jobs[j][2])
+        for j, a, b in tasks)
+    out = [[] for _ in jobs]
+    for (j, _, _), p in zip(tasks, parts):
+        out[j].append(p)
+    return [np.concatenate(o) for o in out]
+
+
+def total_dofs(
+    Cs: list[np.ndarray],
+    wavelet: str = "db5",
+    events: np.ndarray | None = None,
+    windows: list[tuple[int, int]] | None = None,
+    n_jobs: int = 1,
+) -> list[float]:
+    """``compute_total_dof`` of each matrix in ``Cs``, all rows computed together."""
+    if not Cs:
+        return []
+    sizes = [np.atleast_2d(C).shape[0] for C in Cs]
+    rows = row_dofs_batch([(np.concatenate([np.atleast_2d(C) for C in Cs]), events, windows)],
+                          wavelet, n_jobs)[0]
+    bounds = np.cumsum([0] + sizes)
+    return [sum(float(v) for v in rows[bounds[i]:bounds[i + 1]]) for i in range(len(Cs))]

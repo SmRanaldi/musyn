@@ -193,6 +193,48 @@ def run_nnmf(
     }
 
 
+def nnmf_run_plan(D, n_synergies, n_runs=10, init="rand", rng=None):
+    """
+    The ``n_runs`` starts of ``run_nnmf_multi``: a list of
+    ``(run_idx, seed, W0, C0)``, so the runs can be executed in any order or
+    in parallel (``nnmf_single_run``) and reduced with ``nnmf_pick_best``.
+    """
+    D = np.asarray(D, dtype=float)
+    master_rng = np.random.default_rng(rng)
+    seeds = master_rng.integers(0, 2**31, size=n_runs)
+    n_rows, n_cols = D.shape
+    plan = []
+    for run_idx, seed in enumerate(seeds):
+        W0 = C0 = None
+        if init == "rand" and run_idx == 0:
+            if n_synergies == n_cols:
+                W0, C0 = D.copy(), np.eye(n_synergies)
+            elif n_synergies == n_rows:
+                W0, C0 = np.eye(n_synergies), D.copy()
+        plan.append((run_idx, int(seed), W0, C0))
+    return plan
+
+
+def nnmf_single_run(D, n_synergies, seed, W0=None, C0=None, init="rand", max_iter=None,
+                    tol=None, window=30, stop=None, tol_x=None):
+    """One start of ``run_nnmf_multi`` (see ``nnmf_run_plan``)."""
+    return run_nnmf(D, n_synergies, init=init, max_iter=max_iter, tol=tol, rng=seed,
+                    window=window, stop=stop, tol_x=tol_x, W0=W0, C0=C0)
+
+
+def nnmf_pick_best(results, n_runs):
+    """Minimum-error solution among the runs, in run order (ties: first run)."""
+    best_error = np.inf
+    best_W = best_C = best_info = None
+    for run_idx, (W, C, info) in enumerate(results):
+        if info["final_error"] < best_error:
+            best_error = info["final_error"]
+            best_W, best_C, best_info = W, C, info
+            best_info["best_run"] = run_idx
+    best_info["n_runs"] = n_runs
+    return best_W, best_C, best_info
+
+
 def run_nnmf_multi(
     D: np.ndarray,
     n_synergies: int,
@@ -204,6 +246,7 @@ def run_nnmf_multi(
     window: int = 30,
     stop: StopRule | None = None,
     tol_x: float | None = None,
+    n_jobs: int = 1,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """
     Run NMF ``n_runs`` times and return the solution with minimum error.
@@ -224,6 +267,9 @@ def run_nnmf_multi(
         See ``run_nnmf``.
     rng : int, np.random.Generator, or None
         Master seed; each run gets an independent child generator.
+    n_jobs : int
+        Runs executed in parallel (joblib). Default 1. The result does not
+        depend on it.
 
     Returns
     -------
@@ -233,27 +279,14 @@ def run_nnmf_multi(
         Same as ``run_nnmf`` plus ``n_runs`` and ``best_run`` index.
     """
     D = np.asarray(D, dtype=float)
-    master_rng = np.random.default_rng(rng)
-    seeds = master_rng.integers(0, 2**31, size=n_runs)
-    n_rows, n_cols = D.shape
-
-    best_error = np.inf
-    best_W = best_C = best_info = None
-
-    for run_idx, seed in enumerate(seeds):
-        W0 = C0 = None
-        if init == "rand" and run_idx == 0:
-            if n_synergies == n_cols:
-                W0, C0 = D.copy(), np.eye(n_synergies)
-            elif n_synergies == n_rows:
-                W0, C0 = np.eye(n_synergies), D.copy()
-        W, C, info = run_nnmf(D, n_synergies, init=init, max_iter=max_iter,
-                              tol=tol, rng=int(seed), window=window, stop=stop,
-                              tol_x=tol_x, W0=W0, C0=C0)
-        if info["final_error"] < best_error:
-            best_error = info["final_error"]
-            best_W, best_C, best_info = W, C, info
-            best_info["best_run"] = run_idx
-
-    best_info["n_runs"] = n_runs
-    return best_W, best_C, best_info
+    plan = nnmf_run_plan(D, n_synergies, n_runs, init, rng)
+    kw = dict(init=init, max_iter=max_iter, tol=tol, window=window, stop=stop, tol_x=tol_x)
+    if n_jobs == 1:
+        results = [nnmf_single_run(D, n_synergies, seed, W0, C0, **kw)
+                   for _, seed, W0, C0 in plan]
+    else:
+        from joblib import Parallel, delayed
+        results = Parallel(n_jobs=n_jobs)(
+            delayed(nnmf_single_run)(D, n_synergies, seed, W0, C0, **kw)
+            for _, seed, W0, C0 in plan)
+    return nnmf_pick_best(results, n_runs)

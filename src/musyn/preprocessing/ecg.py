@@ -4,7 +4,6 @@ Single-channel ICA ECG removal for surface EMG.
 from __future__ import annotations
 
 import numpy as np
-from scipy.stats import kurtosis
 
 
 def _hankel_embedding(signal: np.ndarray, embedding_dim: int) -> np.ndarray:
@@ -79,6 +78,8 @@ def remove_ecg_scica(
     ica = FastICA(n_components=n_components, random_state=42, whiten="unit-variance")
     S = ica.fit_transform(X)
     A = ica.mixing_
+
+    from scipy.stats import kurtosis  # lazy: scipy.stats is slow to import
 
     ecg_idx = int(np.argmax(kurtosis(S, axis=0, fisher=True)))
     S_clean = S.copy()

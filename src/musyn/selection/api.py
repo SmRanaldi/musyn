@@ -296,7 +296,7 @@ def _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init, n_
                       return_full, method_kwargs):
     """One NMF per k, then the AIC curve and the chosen k for every window draw."""
     from musyn.selection.aic import compute_likelihood, fit_dof_linear
-    from musyn.selection.wavelet_dof import compute_total_dof
+    from musyn.selection.wavelet_dof import row_dofs_batch
 
     _, solutions = aic_curve(M_matrix, k_range, wavelet=wavelet, n_runs=n_runs, init=init,
                              n_jobs=n_jobs, rng=seed, compute_dof=False)
@@ -305,13 +305,21 @@ def _bagged_selection(M_matrix, k_range, bags, method, n_runs, wavelet, init, n_
     L = np.array([compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
                                      sdn_c=sdn_c, neff=neff) for W, C in solutions])
     need = ks if dof_k is None else np.array(sorted(dof_k))
+    # DoF of every window draw, all draws and rows computed together (in parallel)
+    if dof_fit == "data":
+        jobs = [(M_matrix, None, win) for win in bags]
+    else:
+        need_C = [C for k, (_, C) in zip(ks, solutions) if k in need]
+        jobs = [(np.concatenate(need_C), None, win) for win in bags]
+    rows = row_dofs_batch(jobs, wavelet=wavelet, n_jobs=n_jobs)
     curves, picks = [], []
-    for win in bags:
+    for r in rows:
         if dof_fit == "data":
-            dof = ks * compute_total_dof(M_matrix, wavelet=wavelet, windows=win) / n_muscles
+            dof = ks * sum(float(v) for v in r) / n_muscles
         else:
-            d = np.array([compute_total_dof(C, wavelet=wavelet, windows=win)
-                          if k in need else np.nan for k, (_, C) in zip(ks, solutions)])
+            totals = iter(np.split(r, np.cumsum([C.shape[0] for C in need_C])[:-1]))
+            d = np.array([sum(float(v) for v in next(totals)) if k in need else np.nan
+                          for k in ks])
             dof = fit_dof_linear(ks[np.isin(ks, need)], d[np.isin(ks, need)], ks) \
                 if dof_fit == "linear" else d
         aic = L + 2.0 * ks * n_muscles + 2.0 * dof

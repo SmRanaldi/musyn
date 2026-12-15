@@ -5,26 +5,30 @@ Fused element-wise steps of the NMF multiplicative updates (C extension).
 The matrix products stay in NumPy/BLAS; these kernels replace the chain of
 element-wise NumPy temporaries that follows them, with the same IEEE
 operations in the same order, so the result is bit-identical to the NumPy
-code in ``nnmf.py`` (see ``_nmf_numpy.py`` for the reference description).
+code in ``nnmf.py`` (see ``_nmf_kernels.py`` for the reference description).
 """
 import numpy as np
-cimport numpy as cnp
-from libc.math cimport frexp, ldexp, fabs
+from libc.math cimport INFINITY, fabs
+from libc.string cimport memcpy
 
-cnp.import_array()
-
-cdef double _TINY = 4.9406564584124654e-324  # spacing(0), smallest subnormal
+# np.spacing of a double with biased exponent E: 2^(E-1075), floored at
+# 2^-1074 (E = 0, subnormals); nan for inf/nan (E = 2047). Indexed by E.
+cdef double _SPACING[2048]
+with np.errstate(over="ignore", invalid="ignore"):
+    _tbl = np.spacing(np.ldexp(1.0, np.arange(2048) - 1023))
+_tbl[0] = 4.9406564584124654e-324
+_tbl[2047] = np.nan
+for _e in range(2048):
+    _SPACING[_e] = _tbl[_e]
 
 
 cdef inline double _spacing(double x) nogil:
-    """np.spacing(x) for x >= 0 finite: distance to the next larger double."""
-    cdef int e
-    cdef double s
-    if x == 0.0:
-        return _TINY
-    frexp(x, &e)
-    s = ldexp(1.0, e - 53)
-    return s if s > _TINY else _TINY
+    """np.spacing(x) for x >= 0 (largest double -> inf, as NumPy)."""
+    cdef unsigned long long bits
+    if x == 1.7976931348623157e308:
+        return INFINITY
+    memcpy(&bits, &x, 8)
+    return _SPACING[(bits >> 52) & 0x7FF]
 
 
 def mult_update_delta(double[:, ::1] X, double[:, ::1] num, double[:, ::1] den):
@@ -47,10 +51,10 @@ def mult_update_delta(double[:, ::1] X, double[:, ::1] num, double[:, ::1] den):
                     v = 0.0
                 out[i, j] = v
                 a = fabs(v - x)
-                if a > dmax:
+                if a > dmax or a != a:  # NaN propagates, as np.max
                     dmax = a
                 a = fabs(x)
-                if a > xmax:
+                if a > xmax or a != a:
                     xmax = a
     return out_arr, dmax, xmax
 

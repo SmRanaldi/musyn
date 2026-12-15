@@ -91,6 +91,13 @@ def _low_level(data):
 def run_all(n_jobs=-1, verbose=True):
     data = datasets.all_datasets()
     res, times = {}, {}
+    if n_jobs != 1:
+        # Start the joblib workers (each imports musyn) outside the timed cases.
+        t0 = time.perf_counter()
+        musyn.select_synergy_number(data["aperiodic"][0][:, :600], k_range=[1, 2], n_runs=2,
+                                    n_jobs=n_jobs, seed=0)
+        if verbose:
+            print(f"{'(worker start-up)':28s}      {time.perf_counter() - t0:7.2f} s", flush=True)
     t0 = time.perf_counter()
     res["low_level"] = _low_level(data)
     times["low_level"] = time.perf_counter() - t0

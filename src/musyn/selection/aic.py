@@ -34,9 +34,14 @@ import numpy as np
 from joblib import Parallel, delayed
 
 from musyn.decomposition.init_strategies import InitStrategy
-from musyn.decomposition.nnmf import run_nnmf_multi
+from musyn.decomposition.nnmf import (
+    nnmf_pick_best,
+    nnmf_run_plan,
+    nnmf_single_run,
+    run_nnmf_multi,
+)
 from musyn.selection.noise import paper_sdn_variance, reference_sdn_variance
-from musyn.selection.wavelet_dof import compute_total_dof
+from musyn.selection.wavelet_dof import compute_total_dof, total_dofs
 
 Likelihood = Literal["reference", "paper", "legacy"]
 
@@ -190,17 +195,6 @@ def compute_aic_for_k(
     return L + 2.0 * k * n_muscles + 2.0 * total_dof, W, C
 
 
-def _fit_terms(M_matrix, k, n_runs, init, rng, need_dof, wavelet, events,
-               windows, likelihood, sdn_c, neff=False):
-    """NMF for one k, then the likelihood and (if ``need_dof``) the DoF."""
-    W, C, _ = run_nnmf_multi(M_matrix, k, n_runs=n_runs, init=init, rng=rng)
-    L = compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
-                           sdn_c=sdn_c, events=events, neff=neff)
-    dof = (compute_total_dof(C, wavelet=wavelet, events=events, windows=windows)
-           if need_dof else np.nan)
-    return L, dof, W, C
-
-
 def fit_dof_linear(k_values, dof_values, k_range):
     """
     Least-squares line DoF(k) = a + b·k through the computed DoF values,
@@ -217,6 +211,34 @@ def fit_dof_linear(k_values, dof_values, k_range):
         raise ValueError("the linear DoF fit needs DoF at >= 2 values of k")
     b, a = np.polyfit(k_values, np.asarray(dof_values, float), 1)
     return a + b * np.asarray(k_range, float)
+
+
+def nmf_solutions(M_matrix, k_range, seeds, n_runs=10, init="rand", n_jobs=-1):
+    """
+    Best NMF (W, C) of ``run_nnmf_multi(M_matrix, k, n_runs, init, rng=seed)``
+    for each k, with all (k, run) pairs executed in parallel. Same result as
+    the sequential loop, whatever ``n_jobs``.
+    """
+    M_matrix = np.asarray(M_matrix, dtype=float)
+    plans = [nnmf_run_plan(M_matrix, k, n_runs, init, int(seed))
+             for k, seed in zip(k_range, seeds)]
+    tasks = [(i, k, run) for i, k in enumerate(k_range) for run in plans[i]]
+    # largest k first: longer runs start early, better load balance
+    order = sorted(range(len(tasks)), key=lambda t: -tasks[t][1])
+    if n_jobs == 1:
+        done = {t: nnmf_single_run(M_matrix, tasks[t][1], tasks[t][2][1], tasks[t][2][2],
+                                   tasks[t][2][3], init=init) for t in order}
+    else:
+        res = Parallel(n_jobs=n_jobs)(
+            delayed(nnmf_single_run)(M_matrix, tasks[t][1], tasks[t][2][1], tasks[t][2][2],
+                                     tasks[t][2][3], init=init) for t in order)
+        done = dict(zip(order, res))
+    out = []
+    for i, k in enumerate(k_range):
+        runs = [done[t] for t in range(len(tasks)) if tasks[t][0] == i]
+        W, C, _ = nnmf_pick_best(runs, n_runs)
+        out.append((W, C))
+    return out
 
 
 def aic_curve(
@@ -293,22 +315,18 @@ def aic_curve(
     if dof_fit == "data":
         need = set()
 
+    solutions = nmf_solutions(M_matrix, k_range, seeds, n_runs, init, n_jobs)
     if not compute_dof:
-        results = Parallel(n_jobs=n_jobs)(
-            delayed(run_nnmf_multi)(M_matrix, k, n_runs=n_runs, init=init, rng=int(seed))
-            for k, seed in zip(k_range, seeds)
-        )
-        return None, [(W, C) for W, C, _ in results]
+        return None, solutions
 
-    results = Parallel(n_jobs=n_jobs)(
-        delayed(_fit_terms)(
-            M_matrix, k, n_runs, init, int(seed), k in need, wavelet,
-            events, windows, likelihood, sdn_c, neff,
-        )
-        for k, seed in zip(k_range, seeds)
-    )
-    L = np.array([r[0] for r in results])
-    dof = np.array([r[1] for r in results])
+    L = np.array([compute_likelihood(M_matrix, W @ C, W, C, likelihood=likelihood,
+                                     sdn_c=sdn_c, events=events, neff=neff)
+                  for W, C in solutions])
+    dof = np.full(len(k_range), np.nan)
+    k_need = [i for i, k in enumerate(k_range) if k in need]
+    for i, d in zip(k_need, total_dofs([solutions[i][1] for i in k_need], wavelet=wavelet,
+                                       events=events, windows=windows, n_jobs=n_jobs)):
+        dof[i] = d
     if dof_fit == "data":
         b = compute_total_dof(M_matrix, wavelet=wavelet, events=events,
                               windows=windows) / n_muscles
@@ -318,5 +336,4 @@ def aic_curve(
         mask = np.isin(ks, sorted(need))
         dof = fit_dof_linear(ks[mask], dof[mask], ks)
     aic_values = L + 2.0 * np.array(k_range) * n_muscles + 2.0 * dof
-    solutions = [(r[2], r[3]) for r in results]
     return aic_values, solutions
